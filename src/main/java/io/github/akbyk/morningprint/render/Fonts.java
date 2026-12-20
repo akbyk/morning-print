@@ -21,6 +21,20 @@ public final class Fonts {
     private final Font bold;
     private final Font black;
 
+    private static volatile Fonts shared;
+
+    /** One shared instance, so each print doesn't reload the font files. */
+    public static Fonts shared() {
+        Fonts f = shared;
+        if (f == null) {
+            synchronized (Fonts.class) {
+                if (shared == null) shared = new Fonts();
+                f = shared;
+            }
+        }
+        return f;
+    }
+
     public Fonts() {
         masthead = load("/fonts/CrimsonText-Bold.ttf");
         regular = load("/fonts/FiraSans-Regular.ttf");

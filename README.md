@@ -120,6 +120,39 @@ chat can print; anyone else gets a polite no.
 If the server was asleep, the first print can take about a minute. Previews without printing:
 `/note.png?text=hello&token=...` and `/todo.png?token=...`.
 
+### Commands
+
+| Command | What it prints |
+|---|---|
+| `/paper` | today's morning paper (yours only) |
+| `/todo` | a fresh to-do list (yours only) |
+| `/sudoku easy\|medium\|hard` | a new sudoku with exactly one solution, answers upside down |
+| `/crossword` | the day's small crossword (same all day); `/crossword new` for another |
+| `/fortune` | a fortune cookie with lucky numbers |
+| `/qr <link or text> small\|medium\|big` | a QR code |
+| `/book <Goodreads link or title>` | cover, title, author, rating and description |
+| `/playlist <Spotify link>` | cover, songs (if Spotify allows) and a QR code to it |
+| `/onthisday` | three moments from history and one birthday (`/onthisday tr` for Turkish Wikipedia) |
+| `/habit <habit>` | a month of big boxes to paint in; `/habit read, water, stretch` for one row per habit; add `next` for next month |
+| `/list <title:> item, item` | a checklist; one item per line works too |
+| `/ticket <event> \| <when> \| <where>` | a ticket with seat, barcode and tear-off stub; send it as a photo's caption to use the photo as the logo (default logo: `src/main/resources/images/ticket-logo.png`, optional) |
+| `/stamp <word>` | a small rubber stamp to cut out; add `round` for a round one |
+| `/help` | the list, straight from the server |
+
+A command can also be sent as the caption of a photo; the photo goes along (that's how `/ticket` gets its logo).
+
+The ESP32 forwards every `/command` to the server, so **adding a command never needs reflashing**:
+add a class implementing `PrintCommand` in `commands/`, push, and the bot knows it. Preview any
+command in the browser: `/command.png?name=sudoku&args=hard&token=...`
+
+Your own fortunes and crossword words go in `src/main/resources/text/` (one per line).
+
+`/book` reads the structured data on Goodreads pages; if Goodreads blocks the server it uses
+Open Library instead. `/playlist` works without keys (cover, title, QR code). For the song list,
+create a free app at developer.spotify.com and set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
+on Render. Spotify has been tightening what apps can read, so some playlists may still come back
+without songs.
+
 ### Friends
 
 Anyone else who messages the bot is asked to wait, and you get a message like
@@ -134,6 +167,138 @@ in the sketch). `/paper` and `/todo` stay yours. You get a message whenever a fr
 | `/friends` | list who can print |
 
 The list lives on the ESP32 (flash memory), so it survives reboots and reflashing.
+
+## 7. Proving Grounds: an RPG of your tasks
+
+A harsh little Wizardry-style game played with your real life. Your Todoist tasks are the
+blows; events in a **Dungeon** Google Calendar are the monsters; a separate Telegram bot is the
+controller; and the printer prints the chronicle: omens, revelations, victories, the Inn, death.
+
+- **Finishing a task** earns XP and gold, trains a stat (by keyword, then label, then project:
+  School/Grimoire → I.Q., Career → CHA, Daily Quests → PIETY, Inbox → STRENGTH), and strikes the
+  nearest monster (or the one whose title shares a word with the task, or the one you `/target`).
+- **Dungeon events** spawn as an UNSEEN BEING 10 days before (21 with `!` in the title, at once
+  with `!!` for Werdna). The event's label sets the type: Exam, Interview, Deadline, Gathering
+  (no label: a guess from the title). The first hit reveals it. If it's still alive when the
+  event starts, it strikes you for its remaining HP. Deleting the event, or postponing it a third
+  time, is a flee attempt.
+- **The Inn** is the only way to heal and level up: complete a weekly recurring task called
+  "Rest at the Inn". Stats grow there with the XP they earned that week; neglected ones may drop.
+- **Murphy's Ghost** falls every day you reach your Todoist daily goal.
+- Nothing prints between 23:00 and 08:00; slips made at night print at the first wake after 08:00.
+
+- **The backlog bites.** Every night, each overdue quest costs 1–3 HP (by priority) and each
+  missed daily 2 HP, at most 40% of your max HP per night. Tasks already overdue when you roll a
+  hero get 3 days' grace. Only the Inn heals.
+- **Death is sticky.** At 0 HP you're DEAD: tasks still earn gold (no XP), monsters pass you by.
+  `/temple` costs 100 gold × level and may fail (VIT, PIETY, LUCK and alignment set the odds);
+  a failure turns you to ASHES (250 × level to try again), and failing that, you're LOST. Left
+  alone, the dead turn to ashes after 14 days and ashes are lost 14 days later. The tombstone
+  prints, the hero joins the Hall of the Fallen, and a Softcore hero leaves 10% of their XP to
+  the next one.
+- **Loot is your real wishlist.** Every slain monster leaves a chest (30% trapped: poison, gas,
+  an alarm that wakes a new monster, a teleporter that eats the loot, a stunner); quests
+  sometimes drop something too. Items come out unidentified (?POTION, ?SCROLL, ?RING, ?STAFF by
+  rarity) and become one of your `/wishlist` rewards when Boltac identifies them, unless they're
+  cursed (LUCK −2 until the Temple lifts it). Or sell them unseen, or buy outright at Boltac's.
+  `/use` prints a claim slip: that's your cue to go get the real thing. An empty rarity drops gold.
+- **Alignment** watches your promises: finishing dated quests on time is +1, finishing very
+  late −2, pushing a date later −1, removing a date −1, deleting an overdue task −1 (a zombie
+  that sat untouched for 14 days is free to delete). +10 over 30 days is Good (better odds at the
+  Temple), −10 is Evil (+25% gold from kills, worse odds).
+
+- **Zombies.** An overdue or undated quest that sits untouched for 14 days rises as a zombie
+  and hurts every night (its overdue damage + 1). Finish it for +10 XP, or delete it for free.
+  Put a "Someday" list in `game.rules.ignored-projects` if you keep one.
+- **Spells.** You're a Mage: 17 Wizardry spells in 7 levels, learned at the Inn as you level
+  (spell level n at character level 2n−1 with I.Q. 10+n), cast with `/cast`, refilled at the Inn.
+  HALITO doubles your next hit, KATINO and SOPIC spare a task tonight, DUMAPIC prints the map,
+  MAHALITO and friends hit monsters directly, MORLIS/MAMORLIS soften arrivals, ZILWAN resets
+  zombies, MALOR forgives a reschedule, HAMAN trades a level for a boon.
+- **CAMP** (`/camp`, `/leave`) is the only pause, for real illness or travel: the backlog can't
+  hurt you, monsters wait at the camp's edge and strike when you leave. 10 gold × level a night,
+  5 nights a month.
+- **Friends** who send `/start` to your game bot can `/bless` you once a day (+2 LUCK for a day,
+  up to 3 at once). That's all they can do. `/ban <name>` if needed.
+- **Werdna** (`!!` in the title, for the graduation defense) spawns at once with 300 HP, is never
+  the default target, and takes 1 extra damage from every I.Q. task. Slay him for the printed
+  Amulet of Werdna and the title Werdna-slayer.
+
+Every number (XP, HP, damage, prices, timings) is in `application.yml` under `game.rules`.
+
+### Setup (all free, about 30 minutes)
+
+Do these in order; step 8 tells you if anything's wrong.
+
+1. **Neon** (neon.tech): sign up, create a project (region near Frankfurt is fine), then
+   Connect → copy the connection string that starts with `postgresql://`.
+2. **HiveMQ Cloud** (hivemq.com → Serverless, free): create a cluster. In Access Management
+   add two credentials: one for the app (e.g. `app`) and one for the ESP32 (e.g. `esp32`), both
+   allowed to publish and subscribe. Copy the cluster URL (`xxxx.s1.eu.hivemq.cloud`).
+3. **Telegram**: message @BotFather → `/newbot` → a second bot just for the game. Copy its token.
+4. **Google Cloud** (console.cloud.google.com): create a project → enable "Google Calendar API"
+   → IAM & Admin → Service accounts → create one → Keys → Add key → JSON. Keep the file.
+   Then in Google Calendar: create a calendar called **Dungeon**, add the labels Exam, Interview,
+   Deadline and Gathering to it, share it with the service account's email ("See all event
+   details"), and copy its Calendar ID from Settings → Integrate calendar.
+5. **Todoist**: create a weekly recurring task "Rest at the Inn" (e.g. every Sunday, in Daily
+   Quests). The game uses the same `TODOIST_TOKEN` as the newspaper.
+6. **Render** → your service → Environment, add:
+
+   | Variable | Value |
+   |---|---|
+   | `GAME_ENABLED` | `true` |
+   | `GAME_DATABASE_URL` | Neon's `postgresql://...` string |
+   | `GAME_TELEGRAM_BOT_TOKEN` | the game bot's token |
+   | `GAME_CALENDAR_ID` | the Dungeon calendar's ID |
+   | `GAME_GOOGLE_SERVICE_ACCOUNT` | the whole JSON key file's contents |
+   | `GAME_MQTT_URL` | `ssl://xxxx.s1.eu.hivemq.cloud:8883` |
+   | `GAME_MQTT_USERNAME` / `GAME_MQTT_PASSWORD` | the app's HiveMQ credentials |
+
+   Save; Render redeploys. On start the app creates its tables and points the bot's webhook at
+   itself (Render provides `RENDER_EXTERNAL_URL`).
+7. **Your chat id**: message the game bot anything. It replies with your chat id; add it as
+   `GAME_OWNER_CHAT_ID` on Render and save again.
+8. **Check**: open `https://<your-app>.onrender.com/game/check?token=<BRIEF_TOKEN>` (or send
+   `/check` to the bot). Every line should be ✅; each ❌ says what to fix.
+9. **ESP32**: add to `secrets.h`
+   `#define MQTT_URI "mqtts://xxxx.s1.eu.hivemq.cloud:8883"`, `MQTT_USERNAME` and
+   `MQTT_PASSWORD` (the ESP32's HiveMQ credentials), and reflash. Then send `/testprint` to the
+   game bot (or open `/game/test-print?token=...`): a test slip should print within seconds.
+10. **cron-job.org**: four jobs calling `https://<your-app>.onrender.com/wake?token=<BRIEF_TOKEN>`
+    at 08:00, 13:00, 18:00 and 22:00 (timezone Europe/Istanbul). Never ping more often: Render's
+    free hours would run out. The 22:00 one matters most: it's the snapshot the nightly backlog
+    is judged by.
+11. **Play**: `/roll <name>` in the game bot, spend your points, pick Hardcore or Softcore, Accept.
+    Fill your wishlist with real rewards, e.g. `/wishlist add "fancy coffee" common`,
+    `/wishlist add "new sketchbook" uncommon`, `/wishlist add "concert ticket" rare`,
+    `/wishlist add "Lycian Way trip" legendary` (until then, loot drops as gold), and put your
+    next exam in the Dungeon calendar.
+
+### Game bot commands
+
+| Command | |
+|---|---|
+| `/status` | HP, XP, gold, Murphy's Ghost and the monsters coming for you |
+| `/sheet` | Prints your character sheet (also at `GET /game/sheet.png?token=...`) |
+| `/target`, `/target <n>`, `/target off` | List monsters, focus one, or go back to the nearest |
+| `/roll <name>` | Create a hero (only when you have none) |
+| `/teach "word" stat` | Tasks containing the word train that stat (iq, cha, pie, vit, str) |
+| `/room <name>` / `/room off` | Cap what the Inn may charge |
+| `/inventory` | Your items, with identify and sell prices |
+| `/boltac` | Boltac's Trading Post: prices, and your wishlist for sale |
+| `/identify <n>`, `/sell <n>`, `/use <n>`, `/buy <n>` | Items: reveal, sell unseen, claim (prints a slip), buy |
+| `/wishlist add "fancy coffee" common`, `/wishlist`, `/wishlist remove <n>` | The real rewards loot can turn into |
+| `/temple`, `/temple uncurse` | Raise the dead, or lift curses (100 gold) |
+| `/hall` | The Hall of the Fallen (also prints) |
+| `/spells`, `/cast <SPELL> [target]` | Your spellbook; targets are monster numbers or words from a task's title |
+| `/camp`, `/leave` | Pause the backlog for illness or travel |
+| `/bestiary` | Monsters slain, escaped and survived (also prints) |
+| `/friends`, `/ban <name>`, `/unban <name>` | Who can bless you |
+| `/check`, `/testprint` | Setup check; a test slip right now |
+| reply `2 cha` to a digest | Move that task's XP to another stat |
+
+Each wake that changed something sends one digest message; nothing else pings you.
 
 ## Changing things
 
@@ -155,4 +320,6 @@ The list lives on the ESP32 (flash memory), so it survives reboots and reflashin
 
 Weather by [Open-Meteo](https://open-meteo.com) (free, no key), with [MET Norway](https://api.met.no) as backup (CC BY 4.0) and [OpenStreetMap Nominatim](https://nominatim.org) as backup place lookup. Fonts: Fira Sans and Crimson
 Text, SIL Open Font License (see `src/main/resources/fonts`). iCalendar parsing by
-[biweekly](https://github.com/mangstadt/biweekly).
+[biweekly](https://github.com/mangstadt/biweekly). Game slips use IBM Plex Mono and Press Start 2P,
+also SIL Open Font License (see `src/main/resources/fonts/game`). Proving Grounds is a fan homage
+to Sir-Tech's *Wizardry: Proving Grounds of the Mad Overlord* (1981).

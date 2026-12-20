@@ -15,7 +15,7 @@ import java.security.MessageDigest;
 
 /**
  * Keeps your calendar and tasks private when the app runs on a public URL.
- * Every request except /health needs the shared token, either as the X-Brief-Token header
+ * Every request except /health and the game bot's webhook needs the shared token, either as the X-Brief-Token header
  * (what the ESP32 sends) or as ?token=... (handy for opening /preview.png in a browser).
  */
 @Component
@@ -36,7 +36,9 @@ public class TokenFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return expected == null || "/health".equals(request.getRequestURI());
+        String path = request.getRequestURI();
+        // The game bot's webhook is checked with Telegram's own secret header (see GameController).
+        return expected == null || "/health".equals(path) || "/game/telegram".equals(path);
     }
 
     @Override

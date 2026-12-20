@@ -19,3 +19,10 @@
 // Your chat id. Leave "0", flash, and message the bot: it replies with your id.
 // Put that number here (in quotes) and flash again. Only this chat can print.
 #define TELEGRAM_CHAT_ID   "0"
+
+// Proving Grounds (optional): the MQTT broker the game app sends print jobs through.
+// HiveMQ Cloud (free) → your cluster → Access Management: make a user just for the ESP32.
+// Leave MQTT_URI as "" to keep game printing off.
+#define MQTT_URI       "mqtts://your-cluster-id.s1.eu.hivemq.cloud:8883"
+#define MQTT_USERNAME  "esp32"
+#define MQTT_PASSWORD  "the-esp32-user-password"

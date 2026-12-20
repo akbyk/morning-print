@@ -15,7 +15,7 @@
     <artifactId>morning-print</artifactId>
     <version>0.1.0</version>
     <name>morning-print</name>
-    <description>Prints a daily brief (weather, Google Calendar, Todoist) on an ESC/POS thermal printer</description>
+    <description>Prints a daily brief (weather, Google Calendar, Todoist) on an ESC/POS thermal printer, and runs Proving Grounds, an RPG of your tasks</description>
 
     <properties>
         <java.version>21</java.version>
@@ -32,6 +32,43 @@
             <groupId>net.sf.biweekly</groupId>
             <artifactId>biweekly</artifactId>
             <version>0.6.8</version>
+        </dependency>
+
+        <!-- QR codes for /qr and /playlist -->
+        <dependency>
+            <groupId>com.google.zxing</groupId>
+            <artifactId>core</artifactId>
+            <version>3.5.3</version>
+        </dependency>
+
+        <!-- Proving Grounds: Postgres (Neon), migrations, and MQTT for the print path.
+             Plain libraries, no Boot starters: the database is wired by hand in GameSetup,
+             so the app still starts without one while game.enabled is false. -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.paho</groupId>
+            <artifactId>org.eclipse.paho.client.mqttv3</artifactId>
+            <version>1.2.5</version>
         </dependency>
 
         <dependency>

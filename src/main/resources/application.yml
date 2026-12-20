@@ -50,13 +50,221 @@ brief:
     port: 9100
     # Spring cron: second minute hour day month weekday. Used in direct mode.
     cron: "0 0 7 * * *"
-    feed-lines: 3
+    # Extra blank lines before cutting. 0 is enough: the cut command itself feeds the paper
+    # up to the cutter. Raise it only if the last line gets cut off.
+    feed-lines: 0
     cut: true
 
   telegram:
     # From @BotFather. The server only uses it to download photos sent to the bot.
     bot-token: ${TELEGRAM_BOT_TOKEN:}
 
+  spotify:
+    # Optional. Without keys, /playlist prints the cover, title and a QR code;
+    # with keys (developer.spotify.com, free) it also tries to print the songs.
+    client-id: ${SPOTIFY_CLIENT_ID:}
+    client-secret: ${SPOTIFY_CLIENT_SECRET:}
+
   security:
     # Required on a public URL. Generate one with: openssl rand -hex 24
     token: ${BRIEF_TOKEN:}
+
+# ======================================================================================
+# Proving Grounds: the RPG of your tasks. Off until GAME_ENABLED=true and a database is set.
+# Secrets come from environment variables; every balance number is in game.rules below.
+# ======================================================================================
+game:
+  enabled: ${GAME_ENABLED:false}
+
+  database:
+    # Neon → your project → Connect → the "postgresql://..." connection string, as is.
+    url: ${GAME_DATABASE_URL:}
+
+  calendar:
+    # Google Calendar → Settings → your Dungeon calendar → Integrate calendar → Calendar ID.
+    id: ${GAME_CALENDAR_ID:}
+    # The service account's JSON key (or base64 of it). Share the Dungeon calendar with the
+    # service account's email ("See all event details").
+    service-account-json: ${GAME_GOOGLE_SERVICE_ACCOUNT:}
+    lookahead-days: 400
+
+  telegram:
+    # A second bot from @BotFather, just for the game (the printer bot stays as it is).
+    bot-token: ${GAME_TELEGRAM_BOT_TOKEN:}
+    # Leave empty, message the bot once: it replies with your chat id.
+    owner-chat-id: ${GAME_OWNER_CHAT_ID:}
+    # Optional: Telegram sends this back with every update, so strangers can't fake messages.
+    # If empty, one is derived from the bot token.
+    webhook-secret: ${GAME_WEBHOOK_SECRET:}
+    # Render sets RENDER_EXTERNAL_URL by itself.
+    public-url: ${GAME_PUBLIC_URL:${RENDER_EXTERNAL_URL:}}
+
+  mqtt:
+    # HiveMQ Cloud → your cluster → URL, as ssl://<host>:8883
+    url: ${GAME_MQTT_URL:}
+    username: ${GAME_MQTT_USERNAME:}
+    password: ${GAME_MQTT_PASSWORD:}
+    topic: pg/print
+    client-id: proving-grounds-app
+
+  print:
+    quiet-start: "23:00"
+    quiet-end: "08:00"
+    # Also send each printed slip to Telegram as a picture.
+    photos-to-telegram: false
+
+  # Which stat a task trains when no keyword matches: its label first, then its project.
+  # Keywords live in the database (seeded from the spec, /teach adds more).
+  labels:
+    "[Embedded Systems]": IQ
+    "[Görsel Programlama]": IQ
+  projects:
+    "[Grimoire]": IQ
+    "[School]": IQ
+    "[Career]": CHA
+    "[Daily Quests]": PIETY
+    "[Inbox]": STRENGTH
+
+  rules:
+    zone: Europe/Istanbul
+    # XP and gold per completion. Quest lists go p4, p3, p2, p1.
+    daily-xp: 5
+    daily-gold: 1
+    quest-xp: [15, 19, 23, 30]
+    quest-gold: [3, 3, 4, 6]
+    chain-bonus-xp: 15
+    chain-bonus-gold: 3
+    crit-xp-multiplier: 1.5
+    strength-gold-per-point: 0.05
+    # Leveling and HP: level 2 costs 500 XP, each next level 1.4× the one before.
+    level2-xp: 500
+    level-growth: 1.4
+    base-hp: 10
+    hp-per-level: 4
+    hp-per-vitality: 2
+    # Stat growth at the Inn: +1 when stat XP since the last rest ≥ factor × value.
+    stat-growth-factor: 15
+    neglect-decay-chance: 0.20
+    agility-on-time-share: 0.60
+    agility-murphy-days: 5
+    luck-streak-days: 7
+    # Character creation
+    start-stat: 8
+    start-gold: 100
+    mage-min-iq: 11
+    grace-days: 3
+    # The Inn: a weekly recurring task whose title contains this.
+    inn-task-title: "rest at the inn"
+    inn-min-days-between-rests: 5
+    # Room names in [brackets] so Spring keeps their capitals: "[Name]": [cost, heal %]
+    rooms:
+      "[Stables]": [0, 0]
+      "[Cots]": [10, 25]
+      "[Economy]": [50, 50]
+      "[Merchant]": [150, 75]
+      "[Royal Suite]": [400, 100]
+    # Murphy's Ghost: reach your Todoist daily goal.
+    murphy-daily-goal-fallback: 5
+    murphy-xp: 20
+    murphy-gold: 5
+    murphy-card-every: 25
+    # Monsters by size
+    size-hp: { "[OGRE]": 30, "[DRAGON]": 80, "[WERDNA]": 300 }
+    size-spawn-days: { "[OGRE]": 10, "[DRAGON]": 21, "[WERDNA]": -1 }
+    size-gold: { "[OGRE]": 60, "[DRAGON]": 200, "[WERDNA]": 1000 }
+    kill-xp-per-hp: 5
+    # Damage: daily, then p4, p3, p2, p1
+    damage-base: [1, 1, 2, 3, 4]
+    chain-bonus-damage: 2
+    weakness-multiplier: 2.0
+    resist-multiplier: 0.5
+    crit-damage-multiplier: 1.5
+    werdna-splash: 1
+    # Fleeing: a deleted Dungeon event, or one postponed a third time
+    flee-base: 0.30
+    flee-per-agility: 0.04
+    flee-min: 0.10
+    flee-max: 0.80
+    later-moves-before-flee: 3
+    # Anti-cheat: after this many completions a day, the rest pay half
+    soft-cap-per-day: 40
+    soft-cap-factor: 0.5
+
+    # ---- Phase 2: the backlog. Overdue quests hurt per night by priority (p4, p3, p2, p1);
+    # missed dailies too. One night's backlog damage is capped at tick-cap-share of max HP.
+    overdue-damage: [1, 1, 2, 3]
+    missed-daily-damage: 2
+    tick-cap-share: 0.40
+    # Death and the Temple of Cant: tithe per level; success chance from VIT, PIETY, LUCK, alignment.
+    decay-days: 14
+    tithe-dead: 100
+    tithe-ashes: 250
+    resurrect-base: 0.55
+    resurrect-per-vitality: 0.03
+    resurrect-per-piety: 0.01
+    resurrect-per-luck: 0.01
+    resurrect-good: 0.10
+    resurrect-evil: -0.15
+    resurrect-min: 0.30
+    resurrect-max: 0.95
+    softcore-inherit-share: 0.10
+    # Loot. Rarity weights and prices go common, uncommon, rare, legendary.
+    quest-drop-chance: 0.03
+    quest-drop-per-luck: 0.005
+    rarity-quest-ogre: [60, 25, 12, 3]
+    rarity-dragon: [30, 35, 25, 10]
+    rarity-werdna: [0, 0, 0, 100]
+    item-classes: ["?POTION", "?SCROLL", "?RING", "?STAFF"]
+    identify-price: [20, 50, 150, 400]
+    buy-price: [100, 300, 900, 2500]
+    gold-instead: [25, 75, 200, 500]
+    curse-chance: 0.10
+    curse-less-per-luck: 0.01
+    curse-luck-penalty: 2
+    uncurse-price: 100
+    cha-discount-per-point: 0.02
+    # Traps (monster chests only)
+    trap-chance: 0.30
+    trap-avoid-per-agility: 0.05
+    trap-avoid-per-luck: 0.01
+    poison-needle-share: 0.15
+    gas-bomb-share: 0.10
+    alarm-hours: 48
+    # Alignment: points over the last 30 days. Good at +10, Evil at -10.
+    alignment-window-days: 30
+    good-at: 10
+    evil-at: -10
+    on-time-points: 1
+    late-points: -2
+    late-after-days: 2
+    reschedule-points: -1
+    date-removed-points: -1
+    abandoned-points: -1
+    evil-kill-gold-bonus: 0.25
+    zombie-days: 14
+
+    # ---- Phase 3: zombies (an overdue or undated quest untouched for zombie-days rises; it hurts
+    # its overdue damage + 1 each night). Tasks in ignored projects never hurt or rise, e.g. ["Someday"].
+    zombie-extra-damage: 1
+    zombie-bonus-xp: 10
+    ignored-projects: []
+    # CAMP: the only pause. Gold per night = cost × level, limited days per month.
+    camp-cost-per-level: 10
+    camp-max-days-per-month: 5
+    # Blessings from friends (/bless once a day): +LUCK for some hours, at most this many at once.
+    blessing-luck: 2
+    blessing-hours: 24
+    max-blessings: 3
+    # Spells: 2 points per level when learned, +1 per 2 character levels, at most 9.
+    spell-base-points: 2
+    spell-max-points: 9
+    mahalito-damage: 8
+    molito-damage: 4
+    lahalito-damage: 15
+    madalto-damage: 25
+    tiltowait-damage: 50
+    makanito-max-hp: 10
+    mamorlis-days: 7
+    mamorlis-reduction: 0.25
+    malor-hours: 24
+    dilto-ticks: 2

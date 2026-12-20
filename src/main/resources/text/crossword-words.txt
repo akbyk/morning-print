@@ -1,0 +1,185 @@
+# WORD|clue  (letters A-Z only, 3 to 8 letters). Add your own lines; one is picked at random daily.
+APPLE|Fruit that keeps the doctor away
+BREAD|Baker's daily loaf
+CANDLE|Wax light with a wick
+DESERT|Dry, sandy place
+EAGLE|Large bird of prey
+FOREST|Lots of trees together
+GARDEN|Where tomatoes and roses grow
+HARBOR|Where ships rest
+ISLAND|Land surrounded by water
+JACKET|Light coat
+KETTLE|It whistles when the water boils
+LADDER|Climb it to reach the roof
+MIRROR|It shows your reflection
+NEEDLE|Sewing tool with an eye
+ORANGE|Citrus fruit, or a colour
+PENCIL|Writing tool with an eraser
+QUIET|Not loud
+RIVER|It flows to the sea
+SPOON|Soup utensil
+TIGER|Striped big cat
+UMBRELLA|Rainy-day shelter you carry
+VALLEY|Low land between hills
+WINDOW|Glass in a wall
+YELLOW|Colour of a lemon
+ZEBRA|Striped horse-like animal
+ANCHOR|It keeps a boat in place
+BRIDGE|It crosses a river
+CASTLE|Medieval fortress
+DRAGON|Fire-breathing creature of legend
+ENGINE|Heart of a car
+FEATHER|Light part of a bird's wing
+GUITAR|Six-stringed instrument
+HONEY|Sweet stuff made by bees
+IGLOO|Snow house
+JUNGLE|Dense tropical forest
+KITE|It flies on a string
+LEMON|Sour yellow fruit
+MAGNET|It sticks to the fridge
+NEST|Bird's home
+OCEAN|Pacific, for one
+PIANO|Instrument with 88 keys
+QUEEN|Chess piece that moves anywhere
+ROBOT|Machine that follows a program
+SUNSET|End of a summer evening
+TICKET|You need one for the train
+UNICORN|Horse with a single horn
+VIOLIN|Small string instrument played with a bow
+WALNUT|Wrinkly nut
+YOGURT|Thick dairy food
+ZIPPER|It closes a jacket
+ATLAS|Book of maps
+BASKET|Woven container
+CLOUD|White shape in the sky
+DIARY|Private daily journal
+EMBER|Glowing piece of a dying fire
+FROST|Ice on the grass in the morning
+GLOVE|It keeps a hand warm
+HELMET|Head protection
+INK|What a pen leaves behind
+JIGSAW|Puzzle with many pieces
+KNOT|Scouts learn to tie these
+LANTERN|Portable light for camping
+MEADOW|Grassy field
+NAPKIN|Wipe your mouth with it
+ORBIT|Moon's path around the Earth
+PEPPER|Salt's partner
+QUILT|Patchwork blanket
+ROCKET|It goes to space
+SCARF|Wrapped around the neck in winter
+TENT|Campsite shelter
+UNCLE|Parent's brother
+VELVET|Soft, smooth fabric
+WHISTLE|Referee's tool
+YARN|Knitting material
+ZERO|Nothing at all
+ACORN|Oak seed
+BAMBOO|Panda's favourite plant
+CACTUS|Prickly desert plant
+DOLPHIN|Clever sea mammal
+ECHO|Sound bouncing back
+FERRY|Boat that carries cars across water
+GLACIER|Slow river of ice
+HAMMOCK|Bed hung between two trees
+IVORY|Off-white colour
+JASMINE|Fragrant white flower
+KOALA|Australian tree-hugger
+LOBSTER|Red when cooked, has claws
+MARBLE|Stone for statues, or a glass ball
+NOODLE|Long strip of pasta
+OLIVE|Small fruit pressed for oil
+PUZZLE|Something to solve
+RAINBOW|Seven colours after the rain
+SPIDER|Eight-legged web maker
+THUNDER|Sound after lightning
+VOLCANO|Mountain that can erupt
+WAFFLE|Breakfast with a grid pattern
+ALMOND|Nut used in marzipan
+BUTTER|Spread made from cream
+CINEMA|Where films are shown
+DOMINO|Tile with dots
+ELBOW|Arm's joint
+FOSSIL|Ancient remains in stone
+GALAXY|Billions of stars together
+HARP|Angel's instrument
+ICICLE|Hanging spike of ice
+JOKE|It should make you laugh
+KAYAK|Small boat paddled alone
+LIBRARY|Building full of books
+MOSAIC|Picture made of small tiles
+NOVEL|Long work of fiction
+OWL|Night bird that hoots
+PARROT|Bird that can talk
+RADIO|Music through the air
+SAILOR|One who works on a ship
+TEAPOT|It pours a hot drink
+VASE|Holder for flowers
+WALLET|Holder for cards and cash
+ARROW|Shot from a bow
+BALLOON|It floats when filled with helium
+CHEESE|Made from milk, loved by mice
+DONKEY|Animal related to the horse
+EASEL|Painter's stand
+FLUTE|Woodwind you hold sideways
+GRAPE|Fruit that grows in bunches
+HIKE|Long walk in nature
+INSECT|Six-legged creature
+JEWEL|Precious stone
+KIWI|Fuzzy brown fruit
+LIZARD|Small reptile
+MAPLE|Tree known for its syrup
+NOTEBOOK|Where you write things down
+OTTER|Playful river mammal
+PEACH|Fuzzy summer fruit
+RECIPE|Cooking instructions
+SNAIL|Slow creature with a shell
+TOMATO|Red base of most pasta sauces
+VIOLET|Purple flower
+WIZARD|Magician in a pointed hat
+BEACH|Sand by the sea
+CHALK|Writes on a blackboard
+DUSK|Just after sunset
+FLAME|Part of a fire
+GHOST|Spooky spirit
+HAZEL|Nut, or a green-brown eye colour
+LAPTOP|Portable computer
+MELODY|A tune
+PEBBLE|Small smooth stone
+SALT|White seasoning
+TOAST|Browned bread
+VAPOR|Gas form of water
+CAMERA|It takes pictures
+PAPER|What this puzzle is printed on
+PRINTER|It made this puzzle
+CODE|What programmers write
+BUG|A mistake in a program
+COFFEE|Morning drink
+SUGAR|Sweet crystals
+TRAIL|Path through the woods
+COMPASS|It points north
+SUMMIT|Top of a mountain
+CANVAS|Painter's surface
+BRUSH|Painter's tool
+PALETTE|Where paints are mixed
+COLLAGE|Art made of glued pieces
+SCISSORS|Tool for cutting paper
+GLUE|It makes things stick
+STAMP|It goes on an envelope
+LETTER|Something sent by post
+POEM|Short piece in verses
+STORY|Tale with a beginning and an end
+DREAM|What you see while sleeping
+PILLOW|Soft thing for your head
+BLANKET|Keeps you warm in bed
+SNOW|White winter flakes
+WINTER|Coldest season
+SPRING|Season of blossoms
+AUTUMN|Season of falling leaves
+SUMMER|Warmest season
+MONDAY|First day of the work week
+CLOCK|It tells the time
+MOON|It lights the night sky
+STAR|Twinkler in the night sky
+PLANET|Mars, for example
+COMET|Icy visitor with a tail

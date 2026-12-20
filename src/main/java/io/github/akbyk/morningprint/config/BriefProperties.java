@@ -18,7 +18,8 @@ public record BriefProperties(
         Todoist todoist,
         Printer printer,
         Security security,
-        Telegram telegram
+        Telegram telegram,
+        Spotify spotify
 ) {
 
     public ZoneId zone() {
@@ -84,6 +85,9 @@ public record BriefProperties(
 
     /** @param botToken from @BotFather; the server needs it only to download photos sent to the bot */
     public record Telegram(String botToken) {}
+
+    /** Optional: keys from developer.spotify.com, so /playlist can print track lists. */
+    public record Spotify(String clientId, String clientSecret) {}
 
     /** @param token shared secret required on every request (header X-Brief-Token or ?token=). Blank = no auth. */
     public record Security(String token) {}

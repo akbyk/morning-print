@@ -104,7 +104,7 @@ public class NoteRenderer {
 
     // ---------------------------------------------------------------- photo processing
 
-    private static float[] scaleToGray(BufferedImage src, int w, int h) {
+    static float[] scaleToGray(BufferedImage src, int w, int h) {
         // Halve first while the photo is much bigger: one big bicubic step looks mushy.
         BufferedImage current = src;
         while (current.getWidth() / 2 >= w * 1.5) {
@@ -154,7 +154,7 @@ public class NoteRenderer {
     }
 
     /** Floyd–Steinberg error diffusion: true = print a dot. */
-    private static boolean[] dither(float[] lum, int w, int h) {
+    static boolean[] dither(float[] lum, int w, int h) {
         boolean[] dots = new boolean[w * h];
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {

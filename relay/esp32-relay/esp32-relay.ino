@@ -5,9 +5,13 @@
 //   2. It listens to your Telegram bot and prints what people send it:
 //        text      -> a note
 //        photo     -> the photo (with its caption)
-//        /paper    -> the morning paper again      (owner only)
-//        /todo     -> a fresh to-do list           (owner only)
+//        /anything -> passed to the server as a command (/sudoku hard, /qr ..., /paper ...).
+//                     As a photo's caption, the photo goes along too (e.g. a /ticket logo).
+//                     The server decides which commands exist, so new ones need no reflashing.
 //   3. BOOT button -> the morning paper, right now.
+//   4. Proving Grounds (optional): prints the game's slips, which arrive through an MQTT broker
+//      (HiveMQ Cloud). The game app never talks to this board and this board never polls the app;
+//      the broker holds jobs while either side is asleep. Set MQTT_URI in secrets.h to turn it on.
 //
 // Friends: anyone new who messages the bot is asked to wait, and you (the owner) get a
 // message with /allow <id>. Friends can send notes and photos, which print with their name,
@@ -27,6 +31,24 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include "secrets.h"
+#include "mqtt_client.h"   // ESP-IDF's MQTT client, part of the ESP32 Arduino core 3.x
+
+// Older secrets.h files don't have the MQTT settings: then the game printing is simply off.
+#ifndef MQTT_URI
+#define MQTT_URI ""
+#endif
+#ifndef MQTT_USERNAME
+#define MQTT_USERNAME ""
+#endif
+#ifndef MQTT_PASSWORD
+#define MQTT_PASSWORD ""
+#endif
+#ifndef MQTT_CLIENT_ID
+#define MQTT_CLIENT_ID "morning-print-esp32"
+#endif
+#ifndef MQTT_TOPIC
+#define MQTT_TOPIC "pg/print"
+#endif
 
 // ---------------------------------------------------------------- settings
 const int PRINT_HOUR = 7;
@@ -41,10 +63,19 @@ const int FRIEND_PRINTS_PER_HOUR = 5;
 const char* OWNER_NAME = "Alaz";                 // how the bot refers to you when talking to friends
 
 Preferences prefs;
+Preferences jobPrefs;                            // ids of game jobs already printed (MQTT task only)
+SemaphoreHandle_t printerLock;                   // one print at a time: Telegram/paper vs. game slips
+
+// Holds the printer for as long as it exists (released at the end of the scope).
+struct PrinterGuard {
+  PrinterGuard() { xSemaphoreTake(printerLock, portMAX_DELAY); }
+  ~PrinterGuard() { xSemaphoreGive(printerLock); }
+};
 unsigned long lastAttemptMs = 0;
 long long telegramOffset = 0;
 volatile bool buttonPressed = false;
 String lastError;
+bool lastErrorIsForSender = false;              // true when the server explained what to fix
 String serverBase;                               // SERVER_URL without "/api/print-job"
 
 // Friends and blocked people, stored as "\n<id>=<name>" entries.
@@ -166,9 +197,10 @@ bool takePrintSlot(const String& id) {
 // ---------------------------------------------------------------- printing
 
 // Asks the server for a print job and streams it to the printer.
-// GET when body is empty, POST (UTF-8 text) otherwise. On failure, lastError says why.
-bool printJob(const String& path, const String& body = "") {
+// GET when body is empty and post is false, otherwise POST (UTF-8 text). On failure, lastError says why.
+bool printJob(const String& path, const String& body = "", bool post = false) {
   lastError = "";
+  lastErrorIsForSender = false;
   connectWifi();
   if (WiFi.status() != WL_CONNECTED) {
     lastError = "the relay has no WiFi";
@@ -191,11 +223,19 @@ bool printJob(const String& path, const String& body = "") {
 
   Serial.printf("Requesting %s ...\n", path.c_str());
   int code;
-  if (body.length() > 0) {
+  if (post || body.length() > 0) {
     http.addHeader("Content-Type", "text/plain; charset=utf-8");
     code = http.POST(body);
   } else {
     code = http.GET();
+  }
+  if (code == 422) {
+    // The server explains what's wrong (unknown command, bad link...): pass that on as is.
+    lastError = http.getString();
+    lastErrorIsForSender = lastError.length() > 0;
+    if (!lastErrorIsForSender) lastError = "the server didn't understand that";
+    http.end();
+    return false;
   }
   if (code != 200) {
     lastError = code < 0 ? "couldn't reach the server (" + http.errorToString(code) + ")"
@@ -212,6 +252,7 @@ bool printJob(const String& path, const String& body = "") {
   }
   int total = http.getSize();
 
+  PrinterGuard guard;  // wait if a game slip is printing right now
   WiFiClient printer;
   if (!printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
     lastError = String("can't reach the printer at ") + PRINTER_IP + ", is it on?";
@@ -258,6 +299,211 @@ bool printJob(const String& path, const String& body = "") {
   return ok;
 }
 
+// ---------------------------------------------------------------- Proving Grounds (MQTT)
+// Each message on MQTT_TOPIC is "PGJOB <id>\n" followed by ready-to-print ESC/POS bytes.
+// Messages can be large, so MQTT hands them over in chunks; each chunk goes straight to the
+// printer. QoS 1 may deliver a message twice, so the last 50 job ids are remembered (in NVS,
+// so it survives reboots) and repeats are skipped.
+
+// Let's Encrypt's root certificate, which HiveMQ Cloud's TLS certificates chain up to.
+static const char* ISRG_ROOT_X1 = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+)PEM";
+
+esp_mqtt_client_handle_t mqtt = nullptr;
+
+struct IncomingJob {
+  bool active = false;      // inside a message
+  bool skip = false;        // not ours, a repeat, or the printer failed
+  bool headerDone = false;
+  bool holdingPrinter = false;
+  String header;
+  String id;
+  WiFiClient printer;
+  int sent = 0;
+} job;
+
+bool jobSeen(const String& id) {
+  String ids = "," + jobPrefs.getString("ids", "") + ",";
+  return ids.indexOf("," + id + ",") >= 0;
+}
+
+void rememberJob(const String& id) {
+  String ids = jobPrefs.getString("ids", "");
+  ids = ids.length() > 0 ? ids + "," + id : id;
+  int commas = 0;
+  for (size_t i = 0; i < ids.length(); i++) if (ids[i] == ',') commas++;
+  while (commas >= 50) {  // keep the newest 50
+    ids = ids.substring(ids.indexOf(',') + 1);
+    commas--;
+  }
+  jobPrefs.putString("ids", ids);
+}
+
+bool writeAll(WiFiClient& c, const uint8_t* data, size_t n) {
+  size_t done = 0;
+  unsigned long start = millis();
+  while (done < n) {
+    size_t w = c.write(data + done, n - done);
+    if (w == 0) {
+      if (!c.connected() || millis() - start > 30000) return false;
+      delay(5);
+    }
+    done += w;
+  }
+  return true;
+}
+
+void releasePrinter() {
+  if (job.holdingPrinter) {
+    job.printer.stop();
+    xSemaphoreGive(printerLock);
+    job.holdingPrinter = false;
+  }
+}
+
+void onMqttData(esp_mqtt_event_handle_t e) {
+  const uint8_t* data = (const uint8_t*) e->data;
+  int len = e->data_len;
+  if (e->current_data_offset == 0) {  // the first chunk of a new message
+    releasePrinter();
+    job.active = true;
+    job.skip = false;
+    job.headerDone = false;
+    job.header = "";
+    job.id = "";
+    job.sent = 0;
+  }
+  if (!job.active) return;
+
+  int i = 0;
+  if (!job.headerDone) {
+    while (i < len && data[i] != '\n' && job.header.length() < 80) job.header += (char) data[i++];
+    if (i < len && data[i] == '\n') {
+      i++;
+      job.headerDone = true;
+      if (!job.header.startsWith("PGJOB ")) {
+        job.skip = true;
+        Serial.println("Game: a message that isn't a print job, ignored");
+      } else {
+        job.id = job.header.substring(6);
+        job.id.trim();
+        if (jobSeen(job.id)) {
+          job.skip = true;
+          Serial.printf("Game: job %s was already printed, skipping the repeat\n", job.id.c_str());
+        } else {
+          xSemaphoreTake(printerLock, portMAX_DELAY);
+          job.holdingPrinter = true;
+          if (!job.printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
+            Serial.printf("Game: can't reach the printer at %s, job %s lost\n", PRINTER_IP, job.id.c_str());
+            releasePrinter();
+            job.skip = true;
+          } else {
+            Serial.printf("Game: printing job %s (%d bytes)\n", job.id.c_str(), e->total_data_len);
+          }
+        }
+      }
+    } else if (job.header.length() >= 80) {
+      job.headerDone = true;
+      job.skip = true;
+    }
+  }
+
+  if (job.headerDone && !job.skip && i < len) {
+    if (writeAll(job.printer, data + i, len - i)) {
+      job.sent += len - i;
+    } else {
+      Serial.printf("Game: the printer stopped taking data, job %s cut off\n", job.id.c_str());
+      releasePrinter();
+      job.skip = true;
+    }
+  }
+
+  if (e->current_data_offset + len >= e->total_data_len) {  // the last chunk
+    if (job.headerDone && !job.skip) {
+      job.printer.flush();
+      delay(200);
+      releasePrinter();
+      rememberJob(job.id);
+      Serial.printf("Game: job %s printed (%d bytes)\n", job.id.c_str(), job.sent);
+    }
+    job.active = false;
+  }
+}
+
+void onMqtt(void* arg, esp_event_base_t base, int32_t eventId, void* eventData) {
+  esp_mqtt_event_handle_t e = (esp_mqtt_event_handle_t) eventData;
+  switch ((esp_mqtt_event_id_t) eventId) {
+    case MQTT_EVENT_CONNECTED:
+      Serial.println("Game: connected to the MQTT broker");
+      esp_mqtt_client_subscribe_single(e->client, MQTT_TOPIC, 1);
+      break;
+    case MQTT_EVENT_DISCONNECTED:
+      Serial.println("Game: MQTT disconnected, retrying");
+      releasePrinter();
+      job.active = false;
+      break;
+    case MQTT_EVENT_DATA:
+      onMqttData(e);
+      break;
+    case MQTT_EVENT_ERROR:
+      Serial.println("Game: MQTT error (check MQTT_URI, user and password in secrets.h)");
+      break;
+    default:
+      break;
+  }
+}
+
+void startMqtt() {
+  if (strlen(MQTT_URI) == 0) {
+    Serial.println("Game printing is off (no MQTT_URI in secrets.h)");
+    return;
+  }
+  esp_mqtt_client_config_t cfg = {};
+  cfg.broker.address.uri = MQTT_URI;
+  cfg.broker.verification.certificate = ISRG_ROOT_X1;
+  cfg.credentials.username = MQTT_USERNAME;
+  cfg.credentials.client_id = MQTT_CLIENT_ID;
+  cfg.credentials.authentication.password = MQTT_PASSWORD;
+  cfg.session.disable_clean_session = true;  // persistent session: the broker keeps jobs for us
+  cfg.session.keepalive = 60;
+  cfg.buffer.size = 4096;
+  cfg.network.reconnect_timeout_ms = 10000;
+  mqtt = esp_mqtt_client_init(&cfg);
+  esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, onMqtt, nullptr);
+  esp_mqtt_client_start(mqtt);
+}
+
 // ---------------------------------------------------------------- Telegram
 
 String telegramUrl(const char* method) {
@@ -292,6 +538,23 @@ const char* OWNER_HELP =
 
 String friendHelp() {
   return String("Send me a note or a photo and it prints on ") + OWNER_NAME + "'s printer, with your name on it.";
+}
+
+// Fetches a short text from the server (used for /help). Returns "" if it can't.
+String fetchText(const String& path) {
+  connectWifi();
+  if (WiFi.status() != WL_CONNECTED) return "";
+  WiFiClientSecure tls;
+  tls.setInsecure();
+  HTTPClient http;
+  http.setConnectTimeout(30000);
+  http.setTimeout(90000);
+  if (!http.begin(tls, serverBase + path)) return "";
+  http.addHeader("X-Brief-Token", BRIEF_TOKEN);
+  int code = http.GET();
+  String out = code == 200 ? http.getString() : "";
+  http.end();
+  return out;
 }
 
 bool isOwner(const String& id) {
@@ -393,30 +656,47 @@ void handleMessage(JsonObject m) {
   String from = owner ? String("") : "&from=" + urlEncode(name);
 
   String path, body, what;
+  String photoId = "";
   if (!photos.isNull() && photos.size() > 0) {
     // Telegram sends several sizes; the last one is the largest.
-    String fileId = photos[photos.size() - 1]["file_id"] | "";
-    path = "/api/photo-job?fileId=" + urlEncode(fileId);
+    photoId = photos[photos.size() - 1]["file_id"] | "";
+    // A caption starting with "/" is a command with the photo attached (e.g. a /ticket logo).
+    if (caption.startsWith("/")) text = caption;
+  }
+
+  if (photoId.length() > 0 && !text.startsWith("/")) {
+    path = "/api/photo-job?fileId=" + urlEncode(photoId);
     if (caption.length() > 0) path += "&caption=" + urlEncode(caption);
     path += from;
     what = "photo";
   } else if (text.startsWith("/")) {
-    if (owner && text.startsWith("/paper")) {
-      path = "/api/print-job";
-      what = "morning paper";
-    } else if (owner && text.startsWith("/todo")) {
-      path = "/api/todo-job";
-      what = "to-do list";
-    } else if (owner && (text.startsWith("/allow") || text.startsWith("/block") || text.startsWith("/friends"))) {
+    // The command ends at the first space or line break ("/list\nmilk\neggs" works too).
+    int space = -1;
+    for (int i = 1; i < (int) text.length(); i++) {
+      if (text[i] == ' ' || text[i] == '\n') { space = i; break; }
+    }
+    String command = text.substring(1, space < 0 ? text.length() : space);
+    int at = command.indexOf('@');                 // "/sudoku@MyBot" in group chats
+    if (at >= 0) command = command.substring(0, at);
+    command.toLowerCase();
+    String args = space < 0 ? String("") : text.substring(space + 1);
+
+    if (owner && (command == "allow" || command == "block" || command == "friends")) {
       handleOwnerCommand(chatId, text);
       return;
-    } else if (!owner && (text.startsWith("/paper") || text.startsWith("/todo"))) {
-      telegramSend(chatId, String("That one's only for ") + OWNER_NAME + ". " + friendHelp());
-      return;
-    } else {
-      telegramSend(chatId, owner ? String(OWNER_HELP) : friendHelp());  // /start, /help and anything unknown
+    }
+    if (command == "start" || command == "help") {
+      String help = fetchText(String("/api/commands?role=") + (owner ? "owner" : "friend"));
+      if (help.length() == 0) help = owner ? String(OWNER_HELP) : friendHelp();
+      else if (owner) help += "\n\nFriends:\n/friends, /allow <id>, /block <id>";
+      telegramSend(chatId, help);
       return;
     }
+    path = "/api/command-job?name=" + urlEncode(command);
+    if (!owner) path += "&role=friend&from=" + urlEncode(name);
+    if (photoId.length() > 0) path += "&fileId=" + urlEncode(photoId);
+    body = args;
+    what = "/" + command;
   } else if (text.length() > 0) {
     path = "/api/note-job" + (owner ? String("") : "?from=" + urlEncode(name));
     body = text;
@@ -431,10 +711,13 @@ void handleMessage(JsonObject m) {
     return;
   }
 
-  telegramSend(chatId, "🖨 Printing your " + what + "…");
-  if (printJob(path, body)) {
+  bool isCommand = what.startsWith("/");
+  telegramSend(chatId, isCommand ? "🖨 Printing " + what + "…" : "🖨 Printing your " + what + "…");
+  if (printJob(path, body, isCommand)) {
     telegramSend(chatId, "✅ Printed");
-    if (!owner) telegramSend(String(TELEGRAM_CHAT_ID), name + " printed a " + what + ".");
+    if (!owner) telegramSend(String(TELEGRAM_CHAT_ID), name + (isCommand ? " printed " : " printed a ") + what + ".");
+  } else if (lastErrorIsForSender) {
+    telegramSend(chatId, "🤔 " + lastError);
   } else {
     telegramSend(chatId, "❌ Couldn't print: " + lastError);
   }
@@ -492,6 +775,8 @@ void pollTelegram() {
 void setup() {
   Serial.begin(115200);
   delay(200);
+  printerLock = xSemaphoreCreateMutex();
+  jobPrefs.begin("pgjobs", false);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), onButton, FALLING);
   prefs.begin("relay", false);  // last printed day, Telegram position, friends: all survive reboots
@@ -505,6 +790,7 @@ void setup() {
 
   connectWifi();
   configTzTime(TZ_INFO, "pool.ntp.org", "time.google.com");
+  startMqtt();  // reconnects by itself whenever WiFi or the broker drops
 }
 
 void loop() {
