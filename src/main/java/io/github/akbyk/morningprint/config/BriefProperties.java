@@ -17,7 +17,8 @@ public record BriefProperties(
         Calendar calendar,
         Todoist todoist,
         Printer printer,
-        Security security
+        Security security,
+        Telegram telegram
 ) {
 
     public ZoneId zone() {
@@ -80,6 +81,9 @@ public record BriefProperties(
     ) {
         public enum Mode { DIRECT, RELAY, NONE }
     }
+
+    /** @param botToken from @BotFather; the server needs it only to download photos sent to the bot */
+    public record Telegram(String botToken) {}
 
     /** @param token shared secret required on every request (header X-Brief-Token or ?token=). Blank = no auth. */
     public record Security(String token) {}

@@ -100,6 +100,41 @@ To view the preview on a deployed app: `https://your-app/preview.png?token=YOUR_
 The print time lives in the sketch (`PRINT_HOUR`, `PRINT_MINUTE`) in relay mode, and in
 `brief.printer.cron` in direct mode.
 
+## 6. Telegram bot: print from your phone
+
+Message your bot and the ESP32 prints it: text becomes a note, a photo prints dithered with its
+caption, `/paper` prints the morning paper and `/todo` prints a fresh to-do list. The ESP32 checks
+Telegram every few seconds, so your server can still sleep when nobody is printing. Only your own
+chat can print; anyone else gets a polite no.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, pick a name and a username ending in `bot`.
+   Copy the token it gives you.
+2. On Render, add the environment variable `TELEGRAM_BOT_TOKEN` with that token (the server needs
+   it to download photos).
+3. In Arduino IDE, install the **ArduinoJson** library (Library Manager, by Benoit Blanchon, v7).
+4. In `secrets.h`, set `TELEGRAM_BOT_TOKEN`, leave `TELEGRAM_CHAT_ID` as `"0"`, and flash.
+5. Message your bot anything. It replies with your chat id. Put it in `TELEGRAM_CHAT_ID` and
+   flash again.
+6. Send "hello". You get "Printing…", then "Printed", and paper.
+
+If the server was asleep, the first print can take about a minute. Previews without printing:
+`/note.png?text=hello&token=...` and `/todo.png?token=...`.
+
+### Friends
+
+Anyone else who messages the bot is asked to wait, and you get a message like
+"Deniz (@deniz) wants to print. Reply /allow 123456789 to let them." After that they can send
+notes and photos, which print as "NOTE FROM DENİZ", up to 5 per hour each (`FRIEND_PRINTS_PER_HOUR`
+in the sketch). `/paper` and `/todo` stay yours. You get a message whenever a friend prints.
+
+| Command (owner only) | What it does |
+|---|---|
+| `/allow <id>` | let someone print |
+| `/block <id>` | take it away (they can't ask again) |
+| `/friends` | list who can print |
+
+The list lives on the ESP32 (flash memory), so it survives reboots and reflashing.
+
 ## Changing things
 
 - **Location:** `brief.weather.place` / `region` in `application.yml`, or the `WEATHER_PLACE` /
@@ -118,6 +153,6 @@ The print time lives in the sketch (`PRINT_HOUR`, `PRINT_MINUTE`) in relay mode,
 
 ## Credits
 
-Weather by [Open-Meteo](https://open-meteo.com) (free, no key). Fonts: Fira Sans and Crimson
+Weather by [Open-Meteo](https://open-meteo.com) (free, no key), with [MET Norway](https://api.met.no) as backup (CC BY 4.0) and [OpenStreetMap Nominatim](https://nominatim.org) as backup place lookup. Fonts: Fira Sans and Crimson
 Text, SIL Open Font License (see `src/main/resources/fonts`). iCalendar parsing by
 [biweekly](https://github.com/mangstadt/biweekly).

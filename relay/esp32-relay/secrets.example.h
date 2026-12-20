@@ -13,3 +13,9 @@
 // The printer's IP on your home network (reserve it in your router so it never changes)
 #define PRINTER_IP     "192.168.1.50"
 #define PRINTER_PORT   9100
+
+// Telegram bot: create one by messaging @BotFather on Telegram (/newbot) and paste its token here.
+#define TELEGRAM_BOT_TOKEN "123456789:paste-your-bot-token-here"
+// Your chat id. Leave "0", flash, and message the bot: it replies with your id.
+// Put that number here (in quotes) and flash again. Only this chat can print.
+#define TELEGRAM_CHAT_ID   "0"

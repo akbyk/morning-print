@@ -53,6 +53,10 @@ brief:
     feed-lines: 3
     cut: true
 
+  telegram:
+    # From @BotFather. The server only uses it to download photos sent to the bot.
+    bot-token: ${TELEGRAM_BOT_TOKEN:}
+
   security:
     # Required on a public URL. Generate one with: openssl rand -hex 24
     token: ${BRIEF_TOKEN:}

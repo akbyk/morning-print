@@ -68,6 +68,31 @@ public class BriefRenderer {
         return toOneBit(canvas, Math.min(y, canvas.getHeight()));
     }
 
+    /** Just the to-do list, for printing a fresh copy during the day. */
+    public BufferedImage renderTodo(DailyBrief brief) {
+        BufferedImage canvas = new BufferedImage(WIDTH, 5000, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = canvas.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, canvas.getWidth(), canvas.getHeight());
+        g.setColor(Color.BLACK);
+
+        int y = 6;
+        g.setFont(tracked(fonts.bold(16f), 0.08f));
+        FontMetrics fm = g.getFontMetrics();
+        int base = y + fm.getAscent();
+        g.drawString(brief.date().format(DATELINE).toUpperCase(Locale.ENGLISH), MARGIN, base);
+        String time = brief.generatedAt().toLocalTime().format(HM);
+        g.drawString(time, MARGIN + CONTENT - fm.stringWidth(time), base);
+        y = base + fm.getDescent() + 8;
+        y = tasks(g, brief, y);
+        y = footer(g, brief, y);
+        g.dispose();
+        return toOneBit(canvas, Math.min(y, canvas.getHeight()));
+    }
+
     // ---------------------------------------------------------------- sections
 
     private int masthead(Graphics2D g, DailyBrief b, int y) {

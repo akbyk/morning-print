@@ -8,7 +8,9 @@ import io.github.akbyk.morningprint.model.WeatherReport;
 import io.github.akbyk.morningprint.render.BriefRenderer;
 import io.github.akbyk.morningprint.render.EscPosEncoder;
 import io.github.akbyk.morningprint.render.Fonts;
+import io.github.akbyk.morningprint.render.NoteRenderer;
 import io.github.akbyk.morningprint.source.CalendarClient;
+import io.github.akbyk.morningprint.source.TelegramFiles;
 import io.github.akbyk.morningprint.source.TodoistClient;
 import io.github.akbyk.morningprint.source.WeatherClient;
 import org.slf4j.Logger;
@@ -37,14 +39,20 @@ public class BriefService {
     private final WeatherClient weather;
     private final CalendarClient calendar;
     private final TodoistClient todoist;
+    private final TelegramFiles telegram;
     private final BriefRenderer renderer;
+    private final NoteRenderer notes;
 
-    public BriefService(BriefProperties props, WeatherClient weather, CalendarClient calendar, TodoistClient todoist) {
+    public BriefService(BriefProperties props, WeatherClient weather, CalendarClient calendar, TodoistClient todoist,
+                        TelegramFiles telegram) {
         this.props = props;
         this.weather = weather;
         this.calendar = calendar;
         this.todoist = todoist;
-        this.renderer = new BriefRenderer(new Fonts(), props.title(), props.weather().displayLabel());
+        this.telegram = telegram;
+        Fonts fonts = new Fonts();
+        this.renderer = new BriefRenderer(fonts, props.title(), props.weather().displayLabel());
+        this.notes = new NoteRenderer(fonts);
     }
 
     public LocalDate today() {
@@ -78,8 +86,56 @@ public class BriefService {
     }
 
     public byte[] renderEscPos(LocalDate date) {
+        return encode(renderImage(date));
+    }
+
+    // ---------------------------------------------------------------- Telegram bot jobs
+
+    /** Only the tasks, fetched fresh: whatever is still open in Todoist right now. */
+    public DailyBrief buildTodo() {
+        Map<String, String> errors = new LinkedHashMap<>();
+        List<TodoTask> tasks = List.of();
+        if (!todoist.isConfigured()) {
+            errors.put("tasks", "No Todoist token configured");
+        } else {
+            try {
+                tasks = todoist.fetch(today());
+            } catch (RuntimeException e) {
+                log.warn("tasks failed", e);
+                String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                errors.put("tasks", "Todoist unavailable: " + (msg.length() > 90 ? msg.substring(0, 90) + "…" : msg));
+            }
+        }
+        return new DailyBrief(today(), ZonedDateTime.now(props.zone()), null, List.of(), tasks, errors);
+    }
+
+    public BufferedImage renderTodoImage() {
+        return renderer.renderTodo(buildTodo());
+    }
+
+    public byte[] todoEscPos() {
+        return encode(renderTodoImage());
+    }
+
+    /** @param from a friend's name for the header, or null for your own notes */
+    public BufferedImage renderNoteImage(String text, String from) {
+        String t = text == null ? "" : text;
+        if (t.length() > 3000) t = t.substring(0, 3000) + "…";
+        return notes.renderText(t, ZonedDateTime.now(props.zone()), from);
+    }
+
+    public byte[] noteEscPos(String text, String from) {
+        return encode(renderNoteImage(text, from));
+    }
+
+    public byte[] photoEscPos(String fileId, String caption, String from) {
+        BufferedImage photo = telegram.downloadPhoto(fileId);
+        return encode(notes.renderPhoto(photo, caption, ZonedDateTime.now(props.zone()), from));
+    }
+
+    private byte[] encode(BufferedImage image) {
         BriefProperties.Printer p = props.printer();
-        return EscPosEncoder.encode(renderImage(date), p.feedLines(), p.cut());
+        return EscPosEncoder.encode(image, p.feedLines(), p.cut());
     }
 
     private static <T> T join(CompletableFuture<T> f, T fallback, String key, String label, Map<String, String> errors) {
