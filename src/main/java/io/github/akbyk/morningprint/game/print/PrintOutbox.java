@@ -53,6 +53,27 @@ public class PrintOutbox {
         return png;
     }
 
+    /**
+     * Prints a slip straight away, quiet hours or not (for things you ask for yourself, like
+     * /sheet at night). If the broker can't be reached, the slip is queued like any other.
+     *
+     * @return true if it went to the broker now, false if it was queued instead
+     */
+    public boolean printNow(Outcome.Print p, Instant now) {
+        BufferedImage img = slips.compose(p).render();
+        if (mqtt.isConfigured()) {
+            int feed = brief.printer() == null ? 0 : brief.printer().feedLines();
+            try {
+                mqtt.publish(p.type() + "-" + now.toEpochMilli(), EscPosEncoder.encode(img, feed, true));
+                return true;
+            } catch (Exception e) {
+                log.warn("Couldn't publish the {} slip right away, queuing it: {}", p.type(), e.getMessage());
+            }
+        }
+        store.enqueuePrint(p.type(), p.data(), png(img), now, quiet.releaseAfter(now));
+        return false;
+    }
+
     public byte[] preview(Outcome.Print p) {
         return png(slips.compose(p).render());
     }

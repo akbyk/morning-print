@@ -10,12 +10,12 @@
 //                     The server decides which commands exist, so new ones need no reflashing.
 //   3. BOOT button -> the morning paper, right now.
 //   4. Proving Grounds (optional): prints the game's slips, which arrive through an MQTT broker
-//      (HiveMQ Cloud). The game app never talks to this board and this board never polls the app;
-//      the broker holds jobs while either side is asleep. Set MQTT_URI in secrets.h to turn it on.
+//      (EMQX Cloud Serverless). The game app never talks to this board and this board never polls
+//      the app; the broker holds jobs while either side is asleep. Set MQTT_URI in secrets.h to turn it on.
 //
 // Friends: anyone new who messages the bot is asked to wait, and you (the owner) get a
-// message with /allow <id>. Friends can send notes and photos, which print with their name,
-// up to FRIEND_PRINTS_PER_HOUR each. Owner commands: /allow <id>, /block <id>, /friends.
+// message with /allow <id>. Friends can send notes, photos and every command except /paper
+// and /todo (the server decides), printed with their name, up to FRIEND_PRINTS_PER_HOUR each. Owner commands: /allow <id>, /block <id>, /friends.
 // The friends list is stored on the ESP32, so it survives reboots and reflashing.
 //
 // Needs the ArduinoJson library (Library Manager -> "ArduinoJson" by Benoit Blanchon, v7).
@@ -300,13 +300,56 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
 }
 
 // ---------------------------------------------------------------- Proving Grounds (MQTT)
-// Each message on MQTT_TOPIC is "PGJOB <id>\n" followed by ready-to-print ESC/POS bytes.
+// Each job is a retained message on MQTT_TOPIC/<job id>: "PGJOB <id>\n" followed by
+// ready-to-print ESC/POS bytes. Retained messages stay on the broker until deleted, so jobs
+// sent while this board was off arrive as soon as it subscribes again. Once a job is printed,
+// the board deletes it from the broker (an empty retained message on the same topic).
+// A job the printer couldn't take stays there and is tried again at the next reconnect.
 // Messages can be large, so MQTT hands them over in chunks; each chunk goes straight to the
-// printer. QoS 1 may deliver a message twice, so the last 50 job ids are remembered (in NVS,
-// so it survives reboots) and repeats are skipped.
+// printer. A job can arrive twice, so the last 50 job ids are remembered (in NVS, so it
+// survives reboots) and repeats are skipped.
 
-// Let's Encrypt's root certificate, which HiveMQ Cloud's TLS certificates chain up to.
-static const char* ISRG_ROOT_X1 = R"PEM(
+// Root certificates the broker's TLS certificate may chain up to: DigiCert Global Root G2
+// and G3 (EMQX Cloud) and ISRG Root X1 (Let's Encrypt, used by many other brokers).
+// The ESP32 trusts any of them, so switching brokers needs no new certificate.
+static const char* BROKER_ROOTS = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBh
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH
+MjAeFw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVT
+MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j
+b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcyMIIBIjANBgkqhkiG
+9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI
+2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx
+1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQ
+q2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5Wz
+tCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQ
+vIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQABo0IwQDAP
+BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAdBgNVHQ4EFgQUTiJUIBiV
+5uNu5g/6+rkS7QYXjzkwDQYJKoZIhvcNAQELBQADggEBAGBnKJRvDkhj6zHd6mcY
+1Yl9PMWLSn/pvtsrF9+wX3N3KjITOYFnQoQj8kVnNeyIv/iPsGEMNKSuIEyExtv4
+NeF22d+mQrvHRAiGfzZ0JFrabA0UWTW98kndth/Jsw1HKj2ZL7tcu7XUIOGZX1NG
+Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91
+8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe
+pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl
+MrY=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICPzCCAcWgAwIBAgIQBVVWvPJepDU1w6QP1atFcjAKBggqhkjOPQQDAzBhMQsw
+CQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3d3cu
+ZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBHMzAe
+Fw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVTMRUw
+EwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5jb20x
+IDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEczMHYwEAYHKoZIzj0CAQYF
+K4EEACIDYgAE3afZu4q4C/sLfyHS8L6+c/MzXRq8NOrexpu80JX28MzQC7phW1FG
+fp4tn+6OYwwX7Adw9c+ELkCDnOg/QW07rdOkFFk2eJ0DQ+4QE2xy3q6Ip6FrtUPO
+Z9wj/wMco+I+o0IwQDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAd
+BgNVHQ4EFgQUs9tIpPmhxdiuNkHMEWNpYim8S8YwCgYIKoZIzj0EAwMDaAAwZQIx
+AK288mw/EkrRLTnDCgmXc/SINoyIJ7vmiI1Qhadj+Z4y3maTD/HMsQmP3Wyr+mt/
+oAIwOWZbwmSNuJ5Q3KjVSaLtx9zRSX8XAbjIho9OjIgrqJqpisXRAL34VOKa5Vt8
+sycX
+-----END CERTIFICATE-----
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
 TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
@@ -347,6 +390,8 @@ struct IncomingJob {
   bool skip = false;        // not ours, a repeat, or the printer failed
   bool headerDone = false;
   bool holdingPrinter = false;
+  bool done = false;        // printed now or before: delete it from the broker
+  String topic;
   String header;
   String id;
   WiFiClient printer;
@@ -400,6 +445,8 @@ void onMqttData(esp_mqtt_event_handle_t e) {
     job.active = true;
     job.skip = false;
     job.headerDone = false;
+    job.done = false;
+    job.topic = String(e->topic, e->topic_len);
     job.header = "";
     job.id = "";
     job.sent = 0;
@@ -420,12 +467,13 @@ void onMqttData(esp_mqtt_event_handle_t e) {
         job.id.trim();
         if (jobSeen(job.id)) {
           job.skip = true;
+          job.done = true;
           Serial.printf("Game: job %s was already printed, skipping the repeat\n", job.id.c_str());
         } else {
           xSemaphoreTake(printerLock, portMAX_DELAY);
           job.holdingPrinter = true;
           if (!job.printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
-            Serial.printf("Game: can't reach the printer at %s, job %s lost\n", PRINTER_IP, job.id.c_str());
+            Serial.printf("Game: can't reach the printer at %s, job %s waits for the next reconnect\n", PRINTER_IP, job.id.c_str());
             releasePrinter();
             job.skip = true;
           } else {
@@ -455,7 +503,12 @@ void onMqttData(esp_mqtt_event_handle_t e) {
       delay(200);
       releasePrinter();
       rememberJob(job.id);
+      job.done = true;
       Serial.printf("Game: job %s printed (%d bytes)\n", job.id.c_str(), job.sent);
+    }
+    if (job.done && job.topic.length() > 0) {
+      // Delete the retained job. enqueue, not publish: this runs inside the MQTT task.
+      esp_mqtt_client_enqueue(e->client, job.topic.c_str(), "", 0, 1, 1, true);
     }
     job.active = false;
   }
@@ -466,7 +519,7 @@ void onMqtt(void* arg, esp_event_base_t base, int32_t eventId, void* eventData) 
   switch ((esp_mqtt_event_id_t) eventId) {
     case MQTT_EVENT_CONNECTED:
       Serial.println("Game: connected to the MQTT broker");
-      esp_mqtt_client_subscribe_single(e->client, MQTT_TOPIC, 1);
+      esp_mqtt_client_subscribe_single(e->client, MQTT_TOPIC "/#", 1);
       break;
     case MQTT_EVENT_DISCONNECTED:
       Serial.println("Game: MQTT disconnected, retrying");
@@ -491,11 +544,10 @@ void startMqtt() {
   }
   esp_mqtt_client_config_t cfg = {};
   cfg.broker.address.uri = MQTT_URI;
-  cfg.broker.verification.certificate = ISRG_ROOT_X1;
+  cfg.broker.verification.certificate = BROKER_ROOTS;
   cfg.credentials.username = MQTT_USERNAME;
   cfg.credentials.client_id = MQTT_CLIENT_ID;
   cfg.credentials.authentication.password = MQTT_PASSWORD;
-  cfg.session.disable_clean_session = true;  // persistent session: the broker keeps jobs for us
   cfg.session.keepalive = 60;
   cfg.buffer.size = 4096;
   cfg.network.reconnect_timeout_ms = 10000;
@@ -537,7 +589,8 @@ const char* OWNER_HELP =
   "• /block <id> → take it away";
 
 String friendHelp() {
-  return String("Send me a note or a photo and it prints on ") + OWNER_NAME + "'s printer, with your name on it.";
+  return String("Send me a note or a photo and it prints on ") + OWNER_NAME + "'s printer, with your name on it.\n"
+         "Commands like /sudoku, /fortune, /crossword, /qr, /stamp and /list work too. Send /help for the full list.";
 }
 
 // Fetches a short text from the server (used for /help). Returns "" if it can't.
@@ -600,7 +653,8 @@ void handleOwnerCommand(const String& chatId, const String& text) {
     listAdd(friends, id, name);
     saveLists();
     telegramSend(chatId, "✅ " + name + " can print now.");
-    telegramSend(id, String("You're in! Send me a note or a photo and it prints on ") + OWNER_NAME + "'s printer.");
+    telegramSend(id, String("You're in! Send me a note or a photo and it prints on ") + OWNER_NAME +
+                     "'s printer. Commands work too (/sudoku, /fortune, /qr...): send /help to see them all.");
   } else {
     String name = listName(friends, id);
     listRemove(friends, id);

@@ -347,4 +347,12 @@ class GamePartsTest {
         assertEquals("PGJOB pg1-2\n", new String(framed, 0, 12, StandardCharsets.US_ASCII));
         assertEquals(14, framed.length);
     }
+
+    @Test
+    void brokerUrlAcceptsMqttsAndBareHosts() {
+        assertEquals("ssl://b.emqxsl.com:8883", MqttPublisher.brokerUrl("mqtts://b.emqxsl.com:8883"));
+        assertEquals("ssl://b.emqxsl.com:8883", MqttPublisher.brokerUrl(" ssl://b.emqxsl.com:8883 "));
+        assertEquals("ssl://b.emqxsl.com:8883", MqttPublisher.brokerUrl("b.emqxsl.com"));
+        assertEquals("ssl://b.emqxsl.com:8883", MqttPublisher.brokerUrl("mqtts://b.emqxsl.com/"));
+    }
 }

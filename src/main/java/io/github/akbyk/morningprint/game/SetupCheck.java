@@ -132,7 +132,7 @@ public class SetupCheck {
 
         if (!mqtt.isConfigured()) {
             problems++;
-            lines.add("❌ Printer path: GAME_MQTT_URL isn't set (HiveMQ Cloud: ssl://<cluster>:8883). Slips wait in the database until it is.");
+            lines.add("❌ Printer path: GAME_MQTT_URL isn't set (EMQX Cloud: ssl://<deployment address>:8883). Slips wait in the database until it is.");
         } else {
             try {
                 mqtt.testConnection();

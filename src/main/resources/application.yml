@@ -100,7 +100,7 @@ game:
     public-url: ${GAME_PUBLIC_URL:${RENDER_EXTERNAL_URL:}}
 
   mqtt:
-    # HiveMQ Cloud → your cluster → URL, as ssl://<host>:8883
+    # EMQX Cloud Serverless → your deployment's address, as ssl://<host>:8883
     url: ${GAME_MQTT_URL:}
     username: ${GAME_MQTT_USERNAME:}
     password: ${GAME_MQTT_PASSWORD:}

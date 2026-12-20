@@ -173,12 +173,11 @@ public class GameBot {
     }
 
     private void sheet(long chat) {
-        byte[] png = game.printSheet();
-        if (png == null) {
-            tg.send(chat, "No hero yet. Send /roll <name> first.");
-            return;
+        switch (game.printSheet()) {
+            case NO_HERO -> tg.send(chat, "No hero yet. Send /roll <name> first.");
+            case PRINTING -> tg.send(chat, "📜 Printing your sheet.");
+            case QUEUED -> tg.send(chat, "📜 Couldn't reach the printer's broker, so your sheet is queued. It prints at the next wake (after 08:00 if it's night). /check shows what's wrong.");
         }
-        tg.send(chat, "📜 Your sheet is queued for the printer. Slips made at night wait until morning.");
     }
 
     private String target(String args) {

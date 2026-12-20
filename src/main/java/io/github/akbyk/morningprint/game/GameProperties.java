@@ -67,7 +67,7 @@ public record GameProperties(
         }
     }
 
-    /** @param url e.g. ssl://xxxxxxxx.s1.eu.hivemq.cloud:8883 */
+    /** @param url e.g. ssl://xxxxxxxx.ala.eu-central-1.emqxsl.com:8883 */
     public record Mqtt(String url, String username, String password, String topic, String clientId) {
         public boolean configured() {
             return url != null && !url.isBlank();

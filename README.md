@@ -232,9 +232,10 @@ Do these in order; step 8 tells you if anything's wrong.
 
 1. **Neon** (neon.tech): sign up, create a project (region near Frankfurt is fine), then
    Connect → copy the connection string that starts with `postgresql://`.
-2. **HiveMQ Cloud** (hivemq.com → Serverless, free): create a cluster. In Access Management
-   add two credentials: one for the app (e.g. `app`) and one for the ESP32 (e.g. `esp32`), both
-   allowed to publish and subscribe. Copy the cluster URL (`xxxx.s1.eu.hivemq.cloud`).
+2. **EMQX Cloud** (emqx.com → Serverless, free; keep the spend limit at 0): create a
+   deployment. In Access Control → Authentication add two users: one for the app (e.g. `app`)
+   and one for the ESP32 (e.g. `esp32`). Copy the address from the Overview page
+   (`xxxx.ala.eu-central-1.emqxsl.com`).
 3. **Telegram**: message @BotFather → `/newbot` → a second bot just for the game. Copy its token.
 4. **Google Cloud** (console.cloud.google.com): create a project → enable "Google Calendar API"
    → IAM & Admin → Service accounts → create one → Keys → Add key → JSON. Keep the file.
@@ -252,8 +253,8 @@ Do these in order; step 8 tells you if anything's wrong.
    | `GAME_TELEGRAM_BOT_TOKEN` | the game bot's token |
    | `GAME_CALENDAR_ID` | the Dungeon calendar's ID |
    | `GAME_GOOGLE_SERVICE_ACCOUNT` | the whole JSON key file's contents |
-   | `GAME_MQTT_URL` | `ssl://xxxx.s1.eu.hivemq.cloud:8883` |
-   | `GAME_MQTT_USERNAME` / `GAME_MQTT_PASSWORD` | the app's HiveMQ credentials |
+   | `GAME_MQTT_URL` | `ssl://xxxx.ala.eu-central-1.emqxsl.com:8883` |
+   | `GAME_MQTT_USERNAME` / `GAME_MQTT_PASSWORD` | the app's EMQX credentials |
 
    Save; Render redeploys. On start the app creates its tables and points the bot's webhook at
    itself (Render provides `RENDER_EXTERNAL_URL`).
@@ -262,8 +263,8 @@ Do these in order; step 8 tells you if anything's wrong.
 8. **Check**: open `https://<your-app>.onrender.com/game/check?token=<BRIEF_TOKEN>` (or send
    `/check` to the bot). Every line should be ✅; each ❌ says what to fix.
 9. **ESP32**: add to `secrets.h`
-   `#define MQTT_URI "mqtts://xxxx.s1.eu.hivemq.cloud:8883"`, `MQTT_USERNAME` and
-   `MQTT_PASSWORD` (the ESP32's HiveMQ credentials), and reflash. Then send `/testprint` to the
+   `#define MQTT_URI "mqtts://xxxx.ala.eu-central-1.emqxsl.com:8883"`, `MQTT_USERNAME` and
+   `MQTT_PASSWORD` (the ESP32's EMQX credentials), and reflash. Then send `/testprint` to the
    game bot (or open `/game/test-print?token=...`): a test slip should print within seconds.
 10. **cron-job.org**: four jobs calling `https://<your-app>.onrender.com/wake?token=<BRIEF_TOKEN>`
     at 08:00, 13:00, 18:00 and 22:00 (timezone Europe/Istanbul). Never ping more often: Render's

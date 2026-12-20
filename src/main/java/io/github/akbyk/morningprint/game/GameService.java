@@ -261,16 +261,23 @@ public class GameService {
         });
     }
 
-    /** Prints the character sheet now (or after quiet hours) and returns the PNG. */
-    public byte[] printSheet() {
-        byte[][] png = new byte[1][];
+    /** What /sheet did. */
+    public enum SheetPrint { NO_HERO, PRINTING, QUEUED }
+
+    /**
+     * Prints the character sheet right away, even during quiet hours: you asked for it.
+     * Falls back to the queue if the broker can't be reached.
+     */
+    public SheetPrint printSheet() {
+        SheetPrint[] result = {SheetPrint.NO_HERO};
         change((s, o) -> {
             if (s.character == null) return null;
-            Outcome.Print p = new Outcome.Print("sheet", Cards.sheet(s, engine.config(), Instant.now()), Instant.now());
-            png[0] = outbox.enqueue(p, Instant.now());
+            Instant now = Instant.now();
+            Outcome.Print p = new Outcome.Print("sheet", Cards.sheet(s, engine.config(), now), now);
+            result[0] = outbox.printNow(p, now) ? SheetPrint.PRINTING : SheetPrint.QUEUED;
             return null;
         });
-        return png[0];
+        return result[0];
     }
 
     /** Prints the Hall of the Fallen. */

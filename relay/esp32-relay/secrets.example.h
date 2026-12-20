@@ -21,8 +21,9 @@
 #define TELEGRAM_CHAT_ID   "0"
 
 // Proving Grounds (optional): the MQTT broker the game app sends print jobs through.
-// HiveMQ Cloud (free) → your cluster → Access Management: make a user just for the ESP32.
+// EMQX Cloud Serverless (free) → your deployment → Access Control → Authentication:
+// make a user just for the ESP32. The address is on the deployment's Overview page.
 // Leave MQTT_URI as "" to keep game printing off.
-#define MQTT_URI       "mqtts://your-cluster-id.s1.eu.hivemq.cloud:8883"
+#define MQTT_URI       "mqtts://your-deployment.ala.eu-central-1.emqxsl.com:8883"
 #define MQTT_USERNAME  "esp32"
 #define MQTT_PASSWORD  "the-esp32-user-password"
