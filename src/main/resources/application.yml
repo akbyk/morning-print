@@ -1,0 +1,58 @@
+spring:
+  config:
+    # Local secrets for running on your own machine. Git-ignored; Render uses env vars instead.
+    import: "optional:file:./local-secrets.yml"
+  application:
+    name: morning-print
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  # Most hosts tell the app which port to use through PORT.
+  port: ${PORT:8080}
+
+brief:
+  title: "MEOW TIMES"
+  timezone: Europe/Istanbul
+
+  weather:
+    # Change these to move the forecast. The name is looked up with Open-Meteo's geocoder;
+    # region picks the right one when several places share the name.
+    place: ${WEATHER_PLACE:Konuralp}
+    region: ${WEATHER_REGION:Düzce}
+    country-code: TR
+    # Printed under the masthead. Leave empty to use "place, region".
+    label: ""
+    # Set both to skip the name lookup, e.g. if it finds the wrong Konuralp:
+    # latitude: 40.90
+    # longitude: 31.15
+    hours: [9, 12, 15, 18, 21]
+
+  calendar:
+    feeds:
+      # Google Calendar → Settings → (your calendar) → Integrate calendar →
+      # "Secret address in iCal format". Add more entries for more calendars.
+      - name: Personal
+        url: ${GOOGLE_CALENDAR_ICS_URL:}
+
+  todoist:
+    token: ${TODOIST_TOKEN:}
+    # Any Todoist filter query works here, in your Todoist app's language.
+    filter: "today | overdue"
+
+  printer:
+    # relay  = cloud host + ESP32 next to the printer (the ESP32 decides when to print)
+    # direct = this app runs on your home network and talks to the printer itself
+    # none   = previews only
+    mode: ${PRINTER_MODE:relay}
+    host: ${PRINTER_HOST:}
+    port: 9100
+    # Spring cron: second minute hour day month weekday. Used in direct mode.
+    cron: "0 0 7 * * *"
+    feed-lines: 3
+    cut: true
+
+  security:
+    # Required on a public URL. Generate one with: openssl rand -hex 24
+    token: ${BRIEF_TOKEN:}

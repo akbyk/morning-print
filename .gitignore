@@ -1,0 +1,7 @@
+target/
+.idea/
+*.iml
+.vscode/
+.env
+relay/esp32-relay/secrets.h
+local-secrets.yml
