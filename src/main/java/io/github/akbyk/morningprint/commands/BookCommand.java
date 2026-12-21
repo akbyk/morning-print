@@ -74,7 +74,7 @@ public class BookCommand implements PrintCommand {
     }
 
     /** Five little stars drawn as shapes (the font has no star glyph), filled to the nearest half. */
-    private static int stars(Slip slip, double rating, int x, int y) {
+    static int stars(Slip slip, double rating, int x, int y) {
         var g = slip.g();
         int size = 22, gap = 4;
         double rounded = Math.round(rating * 2) / 2.0;

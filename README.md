@@ -131,6 +131,7 @@ If the server was asleep, the first print can take about a minute. Previews with
 | `/fortune` | a fortune cookie with lucky numbers |
 | `/qr <link or text> small\|medium\|big` | a QR code |
 | `/book <Goodreads link or title>` | cover, title, author, rating and description |
+| `/movie <Letterboxd or IMDb link, or title>` | poster, director, year, runtime, rating, plot, a spot for your own rating and a QR code |
 | `/playlist <Spotify link>` | cover, songs (if Spotify allows) and a QR code to it |
 | `/onthisday` | three moments from history and one birthday (`/onthisday tr` for Turkish Wikipedia) |
 | `/habit <habit>` | a month of big boxes to paint in; `/habit read, water, stretch` for one row per habit; add `next` for next month |
@@ -152,6 +153,9 @@ Open Library instead. `/playlist` works without keys (cover, title, QR code). Fo
 create a free app at developer.spotify.com and set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
 on Render. Spotify has been tightening what apps can read, so some playlists may still come back
 without songs.
+
+`/movie` does the same with Letterboxd and IMDb film pages (boxd.it short links work too); if a
+site blocks the server, or you send a title, it uses Wikipedia instead (no key needed).
 
 ### Friends
 

@@ -277,6 +277,7 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
   uint8_t buf[1024];
   int sent = 0;
   bool printerStuck = false;
+  const char* why = "";
   unsigned long lastData = millis();
   while (total < 0 || sent < total) {
     size_t avail = stream->available();
@@ -293,12 +294,18 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
         }
         written += w;
       }
-      if (written < n) { printerStuck = true; break; }
+      if (written < n) {
+        printerStuck = true;
+        why = printer.connected() ? "the printer stopped taking data for 20 s" : "the printer closed the connection";
+        break;
+      }
       sent += n;
       lastData = millis();
     } else if (!stream->connected()) {
+      why = "the server's connection closed";
       break;
     } else if (millis() - lastData > 30000) {
+      why = "the server sent nothing for 30 s";
       break;
     } else {
       delay(2);
@@ -310,7 +317,7 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
   http.end();
 
   bool ok = total < 0 ? sent > 0 : sent == total;
-  Serial.printf("Forwarded %d/%d bytes: %s\n", sent, total, ok ? "OK" : "INCOMPLETE");
+  Serial.printf("Forwarded %d/%d bytes: %s %s\n", sent, total, ok ? "OK" : "INCOMPLETE:", ok ? "" : why);
   if (!ok) lastError = printerStuck ? "the printer stopped taking data. Is it out of paper, or is the cover open?"
                                     : "the transfer was cut off halfway";
   return ok;
