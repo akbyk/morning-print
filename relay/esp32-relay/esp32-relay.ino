@@ -67,9 +67,11 @@ Preferences jobPrefs;                            // ids of game jobs already pri
 SemaphoreHandle_t printerLock;                   // one print at a time: Telegram/paper vs. game slips
 
 // Holds the printer for as long as it exists (released at the end of the scope).
+// Waits up to 90 s for the printer, never forever: a stuck job must not freeze the bot.
 struct PrinterGuard {
-  PrinterGuard() { xSemaphoreTake(printerLock, portMAX_DELAY); }
-  ~PrinterGuard() { xSemaphoreGive(printerLock); }
+  bool ok;
+  PrinterGuard() { ok = xSemaphoreTake(printerLock, pdMS_TO_TICKS(90000)) == pdTRUE; }
+  ~PrinterGuard() { if (ok) xSemaphoreGive(printerLock); }
 };
 unsigned long lastAttemptMs = 0;
 long long telegramOffset = 0;
@@ -98,17 +100,23 @@ void IRAM_ATTR onButton() { buttonPressed = true; }
 void connectWifi() {
   if (WiFi.status() == WL_CONNECTED) return;
   Serial.printf("Connecting to %s", WIFI_SSID);
+  WiFi.disconnect(true);   // drop a half-finished earlier attempt, or begin() can keep failing
+  delay(100);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);    // WiFi power saving makes long transfers stall; this board is plugged in
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  for (int i = 0; i < 60 && WiFi.status() != WL_CONNECTED; i++) {
+  for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) {  // 15 s, then a fresh try
     delay(500);
     Serial.print('.');
   }
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print(" connected, IP ");
-    Serial.println(WiFi.localIP());
+    Serial.print(WiFi.localIP());
+    Serial.printf(", signal %d dBm\n", WiFi.RSSI());  // below about -75 is weak
   } else {
-    Serial.println(" failed");
+    // 1 = network not found (out of range, or the router's 2.4 GHz is off), 4/6 = refused or
+    // dropped (wrong password, or the router is busy), 0 = still trying.
+    Serial.printf(" failed (status %d), trying again shortly\n", (int) WiFi.status());
   }
 }
 
@@ -221,7 +229,7 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
   const char* wanted[] = {"Content-Type"};
   http.collectHeaders(wanted, 1);
 
-  Serial.printf("Requesting %s ...\n", path.c_str());
+  Serial.printf("Requesting %s ... (free memory %u bytes)\n", path.c_str(), ESP.getMaxAllocHeap());
   int code;
   if (post || body.length() > 0) {
     http.addHeader("Content-Type", "text/plain; charset=utf-8");
@@ -253,6 +261,11 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
   int total = http.getSize();
 
   PrinterGuard guard;  // wait if a game slip is printing right now
+  if (!guard.ok) {
+    lastError = "the printer is busy with another slip, try again in a minute";
+    http.end();
+    return false;
+  }
   WiFiClient printer;
   if (!printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
     lastError = String("can't reach the printer at ") + PRINTER_IP + ", is it on?";
@@ -263,21 +276,24 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
   WiFiClient* stream = http.getStreamPtr();
   uint8_t buf[1024];
   int sent = 0;
+  bool printerStuck = false;
   unsigned long lastData = millis();
   while (total < 0 || sent < total) {
     size_t avail = stream->available();
     if (avail > 0) {
       size_t n = stream->readBytes(buf, avail < sizeof(buf) ? avail : sizeof(buf));
       size_t written = 0;
+      unsigned long writeStart = millis();
       while (written < n) {
         size_t w = printer.write(buf + written, n - written);
         if (w == 0) {
-          if (!printer.connected()) break;
+          // A printer that's out of paper or open stops taking data but keeps the connection.
+          if (!printer.connected() || millis() - writeStart > 20000) break;
           delay(5);
         }
         written += w;
       }
-      if (written < n) break;
+      if (written < n) { printerStuck = true; break; }
       sent += n;
       lastData = millis();
     } else if (!stream->connected()) {
@@ -295,7 +311,8 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
 
   bool ok = total < 0 ? sent > 0 : sent == total;
   Serial.printf("Forwarded %d/%d bytes: %s\n", sent, total, ok ? "OK" : "INCOMPLETE");
-  if (!ok) lastError = "the transfer was cut off halfway";
+  if (!ok) lastError = printerStuck ? "the printer stopped taking data. Is it out of paper, or is the cover open?"
+                                    : "the transfer was cut off halfway";
   return ok;
 }
 
@@ -396,6 +413,7 @@ struct IncomingJob {
   String id;
   WiFiClient printer;
   int sent = 0;
+  volatile unsigned long lastChunkMs = 0;  // for spotting a message that stopped halfway
 } job;
 
 bool jobSeen(const String& id) {
@@ -440,6 +458,7 @@ void releasePrinter() {
 void onMqttData(esp_mqtt_event_handle_t e) {
   const uint8_t* data = (const uint8_t*) e->data;
   int len = e->data_len;
+  job.lastChunkMs = millis();
   if (e->current_data_offset == 0) {  // the first chunk of a new message
     releasePrinter();
     job.active = true;
@@ -470,14 +489,19 @@ void onMqttData(esp_mqtt_event_handle_t e) {
           job.done = true;
           Serial.printf("Game: job %s was already printed, skipping the repeat\n", job.id.c_str());
         } else {
-          xSemaphoreTake(printerLock, portMAX_DELAY);
-          job.holdingPrinter = true;
-          if (!job.printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
-            Serial.printf("Game: can't reach the printer at %s, job %s waits for the next reconnect\n", PRINTER_IP, job.id.c_str());
-            releasePrinter();
+          if (xSemaphoreTake(printerLock, pdMS_TO_TICKS(60000)) != pdTRUE) {
+            // Left on the broker, so it comes again at the next reconnect.
+            Serial.printf("Game: the printer stayed busy, job %s waits for the next reconnect\n", job.id.c_str());
             job.skip = true;
           } else {
-            Serial.printf("Game: printing job %s (%d bytes)\n", job.id.c_str(), e->total_data_len);
+            job.holdingPrinter = true;
+            if (!job.printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
+              Serial.printf("Game: can't reach the printer at %s, job %s waits for the next reconnect\n", PRINTER_IP, job.id.c_str());
+              releasePrinter();
+              job.skip = true;
+            } else {
+              Serial.printf("Game: printing job %s (%d bytes)\n", job.id.c_str(), e->total_data_len);
+            }
           }
         }
       }
@@ -491,7 +515,7 @@ void onMqttData(esp_mqtt_event_handle_t e) {
     if (writeAll(job.printer, data + i, len - i)) {
       job.sent += len - i;
     } else {
-      Serial.printf("Game: the printer stopped taking data, job %s cut off\n", job.id.c_str());
+      Serial.printf("Game: the printer stopped taking data (out of paper? cover open?), job %s cut off\n", job.id.c_str());
       releasePrinter();
       job.skip = true;
     }
@@ -537,6 +561,40 @@ void onMqtt(void* arg, esp_event_base_t base, int32_t eventId, void* eventData) 
   }
 }
 
+// A game slip whose chunks stopped coming (WiFi trouble) would hold the printer forever.
+// Called from loop(): restarts the MQTT client, which frees the printer; the job is still on
+// the broker and prints again from the top.
+// Every secure connection needs about 40 KB of RAM in one piece, and the ESP32 can't hold the
+// broker connection plus a Telegram or server one at the same time. So the broker connection
+// is closed while the bot or the morning paper is working, and opened again after. Game slips
+// wait on the broker meanwhile (they're retained), so nothing is lost.
+struct GamePause {
+  bool paused = false;
+  GamePause() {
+    if (mqtt == nullptr) return;
+    esp_mqtt_client_stop(mqtt);  // the MQTT task is stopped now, so job can be touched here
+    if (job.holdingPrinter) {
+      Serial.printf("Game: job %s interrupted, it prints again later\n", job.id.c_str());
+      releasePrinter();
+    }
+    job.active = false;
+    paused = true;
+  }
+  ~GamePause() {
+    if (paused) esp_mqtt_client_start(mqtt);
+  }
+};
+
+void checkStalledJob() {
+  if (mqtt == nullptr || !job.active || !job.holdingPrinter) return;
+  if (millis() - job.lastChunkMs < 30000) return;
+  Serial.printf("Game: job %s stopped arriving halfway, restarting MQTT to try again\n", job.id.c_str());
+  esp_mqtt_client_stop(mqtt);  // the MQTT task is stopped now, so job can be touched here
+  releasePrinter();
+  job.active = false;
+  esp_mqtt_client_start(mqtt);
+}
+
 void startMqtt() {
   if (strlen(MQTT_URI) == 0) {
     Serial.println("Game printing is off (no MQTT_URI in secrets.h)");
@@ -573,7 +631,10 @@ void telegramSend(const String& chatId, const String& text) {
   doc["text"] = text;
   String out;
   serializeJson(doc, out);
-  http.POST(out);
+  int code = http.POST(out);
+  if (code != 200) {
+    Serial.printf("Couldn't send a Telegram reply: %d (free memory %u bytes)\n", code, ESP.getMaxAllocHeap());
+  }
   http.end();
 }
 
@@ -689,6 +750,7 @@ void handleStranger(const String& chatId, const String& name, const String& user
 }
 
 void handleMessage(JsonObject m) {
+  GamePause pause;  // frees memory for the Telegram and server connections below
   String chatId = toText(m["chat"]["id"].as<long long>());
   String name = displayName(m["from"]);
   String username = m["from"]["username"] | "";
@@ -791,7 +853,7 @@ void pollTelegram() {
   if (!http.begin(tls, url)) return;
   int code = http.GET();
   if (code != 200) {
-    Serial.printf("Telegram answered %d\n", code);
+    Serial.printf("Telegram answered %d (free memory %u bytes)\n", code, ESP.getMaxAllocHeap());
     http.end();
     delay(5000);
     return;
@@ -854,6 +916,7 @@ void loop() {
     delay(50);
     buttonPressed = false;
     Serial.println("Button: printing the morning paper");
+    GamePause pause;
     if (!printJob("/api/print-job")) Serial.printf("Failed: %s\n", lastError.c_str());
   }
 
@@ -867,6 +930,7 @@ void loop() {
 
     if (inWindow && !alreadyPrinted && retryDue) {
       lastAttemptMs = millis();
+      GamePause pause;
       if (printJob("/api/print-job")) {
         prefs.putInt("lastDay", today);
       } else {
@@ -874,6 +938,8 @@ void loop() {
       }
     }
   }
+
+  checkStalledJob();
 
   // Waits up to TELEGRAM_WAIT_SECONDS for a message; returns at once when one arrives.
   pollTelegram();
