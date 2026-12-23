@@ -27,6 +27,8 @@
 //   - It restarts itself when Telegram keeps failing, when memory gets too chopped up, and
 //     every night at 04:30. Everything important (friends, Telegram position, printed jobs,
 //     whether today's paper is done) is saved, so a restart loses nothing.
+//   - The printer may pause for up to a minute mid-print. If a print still breaks off, the board
+//     tells the sender and restarts, because the broken connection would block the next prints.
 //   - A morning paper that fails partway is retried once after a clean restart, then it stops
 //     and tells you, so a bad morning can't print metres of paper.
 //
@@ -39,6 +41,7 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <LittleFS.h>
+#include <lwip/sockets.h>
 // Telegram chat ids can be bigger than 32 bits. (No comment on the #define line itself:
 // ArduinoJson pastes this value into a name, and a comment there breaks the build.)
 #define ARDUINOJSON_USE_LONG_LONG 1
@@ -81,6 +84,7 @@ const char* OWNER_NAME = "Alaz";                 // how the bot refers to you wh
 // can't be opened anymore), when this many Telegram calls in a row fail, and every night.
 const uint32_t LOW_MEMORY_RESTART = 22000;
 const uint32_t PAPER_MEMORY_WANTED = 60000;      // restart first if the paper would start below this
+const unsigned long PRINTER_PATIENCE_MS = 60000;  // how long the printer may pause mid-print
 const int TELEGRAM_FAILURES_RESTART = 6;
 const int DAILY_RESTART_HOUR = 4;
 const int DAILY_RESTART_MINUTE = 30;
@@ -100,6 +104,7 @@ volatile bool buttonPressed = false;
 String lastError;
 bool lastErrorIsForSender = false;              // true when the server explained what to fix
 bool lastPrintStarted = false;                   // some of the last job reached the printer
+bool restartSoon = false;                        // a print broke off: restart once the sender knows
 String serverBase;                               // SERVER_URL without "/api/print-job"
 
 // Friends and blocked people, stored as "\n<id>=<name>" entries.
@@ -234,8 +239,8 @@ bool takePrintSlot(const String& id) {
 // ---------------------------------------------------------------- health
 
 void logHealth(const char* when) {
-  Serial.printf("Health (%s): free %u bytes, largest block %u bytes, up %lu min\n", when,
-                ESP.getFreeHeap(), ESP.getMaxAllocHeap(), millis() / 60000);
+  Serial.printf("Health (%s): free %u bytes, largest block %u bytes, lowest ever %u bytes, up %lu min\n", when,
+                ESP.getFreeHeap(), ESP.getMaxAllocHeap(), ESP.getMinFreeHeap(), millis() / 60000);
 }
 
 // Everything important is saved in flash, so a restart loses nothing.
@@ -267,7 +272,44 @@ void healthCheck(struct tm* now) {
 
 // ---------------------------------------------------------------- printing
 
-// Sends a file from flash to the printer. Nothing else needs to be open meanwhile.
+// Reads and drops whatever the printer says (status bytes). Closing a connection with unread
+// data resets it, which would throw away the end of the print. Returns false once it hung up.
+bool drainPrinter(int fd) {
+  uint8_t junk[32];
+  int n;
+  while ((n = recv(fd, junk, sizeof(junk), MSG_DONTWAIT)) > 0) {}
+  return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+}
+
+// Sends everything, waiting while the printer is busy. Returns how many bytes it took.
+// This talks to the socket directly because WiFiClient.write() in the ESP32 core gives up and
+// closes the connection after 10 failed tries: 10 s of a busy printer, or an instant when
+// memory is short for a moment. A full printer is also only asked again after 1.5, 3, 6, 12...
+// seconds, so being patient really matters.
+size_t sendToPrinter(int fd, const uint8_t* data, size_t length) {
+  size_t sent = 0;
+  unsigned long lastProgress = millis();
+  while (sent < length) {
+    int n = send(fd, data + sent, length - sent, MSG_DONTWAIT);
+    if (n > 0) {
+      sent += n;
+      lastProgress = millis();
+      continue;
+    }
+    int why = errno;
+    bool busy = n == 0 || why == EAGAIN || why == EWOULDBLOCK || why == ENOMEM || why == ENOBUFS;
+    if (!busy) {
+      Serial.printf("Printer connection broke: %s\n", strerror(why));
+      break;
+    }
+    if (millis() - lastProgress > PRINTER_PATIENCE_MS) break;
+    drainPrinter(fd);
+    delay(10);
+  }
+  return sent;
+}
+
+// Sends a file from flash to the printer.
 bool printFile(const char* path) {
   lastPrintStarted = false;
   File file = LittleFS.open(path, "r");
@@ -275,44 +317,59 @@ bool printFile(const char* path) {
     lastError = "the saved print job is missing";
     return false;
   }
-  int total = file.size();
+  size_t total = file.size();
   WiFiClient printer;
   if (!printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
     file.close();
     lastError = String("can't reach the printer at ") + PRINTER_IP + ", is it on?";
     return false;
   }
-  uint8_t buf[1024];
-  int sent = 0;
-  bool stalled = false;
-  while (file.available() && !stalled) {
+  int fd = printer.fd();
+  unsigned long started = millis();
+  static uint8_t buf[1024];  // only the main loop prints, so one shared buffer is enough
+  bool ok = true;
+
+  if (prefs.getBool("cutShort", false)) {
+    // The last print broke off inside a picture, and the printer may still be waiting for the
+    // rest of it. Finish it with white (a band is 72 x 128 bytes); otherwise zeros do nothing.
+    memset(buf, 0, sizeof(buf));
+    for (int i = 0; i < 9 && ok; i++) ok = sendToPrinter(fd, buf, sizeof(buf)) == sizeof(buf);
+    if (ok) prefs.putBool("cutShort", false);
+  }
+
+  size_t sent = 0;
+  while (ok && sent < total) {
     size_t n = file.read(buf, sizeof(buf));
     if (n == 0) break;
-    size_t written = 0;
-    unsigned long writeStart = millis();
-    while (written < n) {
-      size_t w = printer.write(buf + written, n - written);
-      if (w == 0) {
-        // A printer that's out of paper or open stops taking data but keeps the connection.
-        if (!printer.connected() || millis() - writeStart > 20000) { stalled = true; break; }
-        delay(5);
-      }
-      written += w;
-    }
+    size_t written = sendToPrinter(fd, buf, n);
     sent += written;
     if (sent > 0) lastPrintStarted = true;
+    ok = written == n;
   }
   file.close();
-  printer.flush();
-  delay(200);
-  bool stillConnected = printer.connected();
+  ok = ok && sent == total;
+
+  if (ok) {
+    // Say "that's all" and give the printer time to take the rest and hang up, so the next
+    // print doesn't queue up behind this connection.
+    shutdown(fd, SHUT_WR);
+    unsigned long waiting = millis();
+    while (millis() - waiting < 10000 && drainPrinter(fd)) delay(20);
+  }
   printer.stop();
 
-  bool ok = sent == total;
-  Serial.printf("Printed %d/%d bytes: %s\n", sent, total, ok ? "OK"
-                : stillConnected ? "INCOMPLETE: the printer stopped taking data for 20 s"
-                                 : "INCOMPLETE: the printer closed the connection");
-  if (!ok) lastError = "the printer stopped taking data. Is it out of paper, or is the cover open?";
+  Serial.printf("Printed %u/%u bytes in %lu s: %s\n", (unsigned) sent, (unsigned) total,
+                (millis() - started) / 1000, ok ? "OK" : "INCOMPLETE");
+  logHealth("after printing");
+  if (!ok) {
+    prefs.putBool("cutShort", true);
+    // The unsent data keeps this connection half alive for minutes, and the printer serves one
+    // connection at a time, so later prints would get stuck too. Only a restart clears it.
+    restartSoon = true;
+    lastError = "the printer stopped after " + String(sent / 1024) + " of " + String(total / 1024) +
+                " KB (free memory: " + String(ESP.getFreeHeap() / 1024) +
+                " KB). Is it out of paper, or is the cover open?";
+  }
   return ok;
 }
 
@@ -674,8 +731,6 @@ void stopMqtt() {
 
 // Prints one saved game slip per call (the oldest name first), from the main loop.
 unsigned long gameRetryAt = 0;
-String gameFailedId;
-int gameFailures = 0;
 
 void finishGameJob(const String& id, const String& path) {
   rememberJob(id);
@@ -687,7 +742,7 @@ void finishGameJob(const String& id, const String& path) {
 }
 
 void printGameJobs() {
-  if (!haveFlash || millis() < gameRetryAt) return;
+  if (!haveFlash || restartSoon || millis() < gameRetryAt) return;
   File dir = LittleFS.open(GAME_DIR);
   if (!dir || !dir.isDirectory()) return;
   String next;
@@ -705,19 +760,20 @@ void printGameJobs() {
   Serial.printf("Game: printing job %s\n", id.c_str());
   if (printFile(path.c_str())) {
     finishGameJob(id, path);
-    gameFailures = 0;
+    prefs.remove("gameFailed");
     return;
   }
   if (!lastPrintStarted) {
     gameRetryAt = millis() + 2UL * 60 * 1000;  // printer unreachable: no paper used, keep trying
     return;
   }
-  if (gameFailedId != id) { gameFailedId = id; gameFailures = 0; }
-  if (++gameFailures >= 2) {
+  // Saved, because the board restarts after a broken print.
+  if (prefs.getString("gameFailed", "") == id) {
     Serial.printf("Game: job %s failed partway twice, skipping it to save paper\n", id.c_str());
     finishGameJob(id, path);
-    gameFailures = 0;
+    prefs.remove("gameFailed");
   } else {
+    prefs.putString("gameFailed", id);
     gameRetryAt = millis() + 2UL * 60 * 1000;
   }
 }
@@ -976,7 +1032,8 @@ void handleMessage(JsonObject m) {
   } else if (lastErrorIsForSender) {
     telegramSend(chatId, "🤔 " + lastError);
   } else {
-    telegramSend(chatId, "❌ Couldn't print: " + lastError);
+    telegramSend(chatId, "❌ Couldn't print: " + lastError +
+                         (restartSoon ? "\nI'm restarting to clear it. Send it again in a minute." : ""));
   }
 }
 
@@ -1086,6 +1143,12 @@ void setup() {
   tgTls.setInsecure();
   connectWifi();
   configTzTime(TZ_INFO, "pool.ntp.org", "time.google.com");
+  if (prefs.getBool("cutShort", false)) {
+    // Restarted after a broken print. Don't jump straight back into printing: leave time to add
+    // paper, and answer Telegram meanwhile.
+    gameRetryAt = millis() + 2UL * 60 * 1000;
+    lastAttemptMs = millis();
+  }
   startMqtt();  // reconnects by itself whenever WiFi or the broker drops
   logHealth("started");
 }
@@ -1108,7 +1171,7 @@ void loop() {
     bool inWindow = minuteOfDay >= PRINT_HOUR * 60 + PRINT_MINUTE && now.tm_hour < GIVE_UP_HOUR;
     bool alreadyPrinted = prefs.getInt("lastDay", 0) == today;
     bool retryDue = lastAttemptMs == 0 || millis() - lastAttemptMs > RETRY_EVERY_MS;
-    if (inWindow && !alreadyPrinted && retryDue) {
+    if (inWindow && !alreadyPrinted && retryDue && !restartSoon) {
       lastAttemptMs = millis();
       morningPaper(today);
     }
@@ -1118,6 +1181,7 @@ void loop() {
   healthCheck(haveTime ? &now : nullptr);
 
   // Waits up to TELEGRAM_WAIT_SECONDS for a message; returns at once when one arrives.
-  pollTelegram();
+  if (!restartSoon) pollTelegram();
+  if (restartSoon) restartNow("a print broke off; clearing the printer connection");
   delay(50);
 }
