@@ -41,6 +41,20 @@
             <version>3.5.3</version>
         </dependency>
 
+        <!-- RSS/Atom parsing for the feed commands (/smbc, /hn, /pdr...) -->
+        <dependency>
+            <groupId>com.rometools</groupId>
+            <artifactId>rome</artifactId>
+            <version>2.1.0</version>
+        </dependency>
+
+        <!-- Lets ImageIO read WebP, which /smbc's comics are saved as -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.12.0</version>
+        </dependency>
+
         <!-- Proving Grounds: Postgres (Neon), migrations, and MQTT for the print path.
              Plain libraries, no Boot starters: the database is wired by hand in GameSetup,
              so the app still starts without one while game.enabled is false. -->

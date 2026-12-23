@@ -79,13 +79,30 @@ public class CommandService {
 
     /** The /help text for you or for friends. */
     public String help(boolean friend) {
-        StringBuilder sb = new StringBuilder("Send me text for a note or a photo to print it.\n\nCommands:");
+        StringBuilder sb = new StringBuilder("Send me a text or a photo and I'll print it. Or tap a command:");
+        String heading = "";
         for (PrintCommand c : commands.values()) {
             if (friend && c.ownerOnly()) continue;
+            if (!heading.equals(heading(c.order()))) {
+                heading = heading(c.order());
+                sb.append("\n\n").append(heading);
+            }
             sb.append("\n/").append(c.name());
             if (!c.usage().isBlank()) sb.append(' ').append(c.usage());
             sb.append(" — ").append(c.description());
         }
-        return sb.toString();
+        return sb.append("\n\n/help — this list").toString();
+    }
+
+    /** /help is sorted by order(), and each range has its own heading. */
+    static String heading(int order) {
+        if (order < 10) return "📰 JUST FOR YOU";
+        if (order < 36) return "🧩 PUZZLES AND SURPRISES";
+        if (order < 37) return "💬 COMICS";
+        if (order < 38) return "📖 POEMS, STORIES AND ARTICLES";
+        if (order < 40) return "🔭 PICTURES, SPACE AND NEWS";
+        if (order < 70) return "🔎 LOOK SOMETHING UP";
+        if (order < 100) return "✂️ MAKE YOUR OWN";
+        return "✨ MORE";
     }
 }

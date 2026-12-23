@@ -138,13 +138,24 @@ public final class Slip {
 
     /** Dithers a photo into the slip at (x, top), at most width × maxHeight; returns its height. */
     public int photo(BufferedImage img, int x, int top, int width, int maxHeight) {
+        return photo(img, x, top, width, maxHeight, 1f);
+    }
+
+    /** @param contrast 1 = as is; higher pushes greys towards black or white before dithering */
+    public int photo(BufferedImage img, int x, int top, int width, int maxHeight, float contrast) {
         int w = width;
         int h = (int) Math.round((double) img.getHeight() * w / img.getWidth());
         if (h > maxHeight) {
             w = (int) Math.round((double) w * maxHeight / h);
             h = maxHeight;
         }
-        boolean[] dots = NoteRenderer.dither(NoteRenderer.scaleToGray(img, w, h), w, h);
+        float[] gray = NoteRenderer.scaleToGray(img, w, h);
+        if (contrast != 1f) {
+            for (int i = 0; i < gray.length; i++) {
+                gray[i] = Math.max(0f, Math.min(255f, 128f + (gray[i] - 128f) * contrast));
+            }
+        }
+        boolean[] dots = NoteRenderer.dither(gray, w, h);
         photos.add(new Dots(x + (width - w) / 2, top, w, h, dots));
         return h;
     }

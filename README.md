@@ -138,11 +138,29 @@ If the server was asleep, the first print can take about a minute. Previews with
 | `/wiki <topic, Wikipedia link or random>` | an encyclopedia card; start with `tr` for Turkish Wikipedia |
 | `/playlist <Spotify link>` | cover, songs (if Spotify allows) and a QR code to it |
 | `/onthisday` | three moments from history and one birthday (`/onthisday tr` for Turkish Wikipedia) |
+| `/xkcd` | the latest xkcd comic with its hover text; `/xkcd 353` for a certain one, `/xkcd random` for a surprise (wide comics print sideways) |
+| `/poem` | a short poem (14 lines or fewer), laid out like a little broadside |
+| `/apod` | NASA's Astronomy Picture of the Day; add a date like `2024-04-08` for another day (videos print a frame and a QR code) |
+| `/dino` | today's Dinosaur Comics, sideways so it's readable |
+| `/smbc` | today's SMBC; tall strips print as a long ribbon |
+| `/oldcomic krazy\|nemo` | a random Krazy Kat or Little Nemo from before 1931 (big Nemo pages print only their last panels, sideways and larger) |
+| `/pepper` | the next page of Pepper&Carrot, it remembers where you are; `/pepper 3 2` jumps to episode 3, page 2 |
+| `/fable` | one of Aesop's fables with its moral |
+| `/story` | a short story with a moral |
+| `/tomorrow` | today's science fiction flash story from 365 Tomorrows |
+| `/closet` | the newest curiosity from Futility Closet |
+| `/pdr` | the newest Public Domain Review essay: picture, introduction and a QR code |
+| `/poemday` | the Poetry Foundation's poem of the day, laid out like `/poem` |
+| `/lowtech` | the opening of a random Low-tech Magazine article |
+| `/engraving` | a random engraving from a Victorian book |
+| `/launch` | the next rocket launch in your time zone, with a countdown |
+| `/hn` | the top five Hacker News stories, each with points and a QR code |
+| `/hashtag <tag>` | the newest Mastodon post with that hashtag (posts marked sensitive are skipped) |
 | `/habit <habit>` | a month of big boxes to paint in; `/habit read, water, stretch` for one row per habit; add `next` for next month |
 | `/list <title:> item, item` | a checklist; one item per line works too |
 | `/ticket <event> \| <when> \| <where>` | a ticket with seat, barcode and tear-off stub; send it as a photo's caption to use the photo as the logo (default logo: `src/main/resources/images/ticket-logo.png`, optional) |
 | `/stamp <word>` | a small rubber stamp to cut out; add `round` for a round one |
-| `/help` | the list, straight from the server |
+| `/help` | everything you can print, by topic (sent as a message, not printed); friends get the list without your private commands |
 
 A command can also be sent as the caption of a photo; the photo goes along (that's how `/ticket` gets its logo).
 
@@ -163,6 +181,17 @@ site blocks the server, or you send a title, it uses Wikipedia instead (no key n
 `/recipe` reads the recipe data almost every recipe site publishes for Google, so most sites work.
 `/album` uses the Spotify keys if set, and otherwise Spotify's public player page; Apple Music links
 and plain names use Apple's free iTunes search. `/game` and `/wiki` use Steam's and Wikipedia's free APIs.
+`/xkcd`, `/poem` (PoetryDB) and `/apod` need no keys either. NASA retired the old
+`api.nasa.gov/planetary/apod` API in December 2026, so `/apod` uses its replacement on science.nasa.gov.
+The latest comic and today's picture are kept in memory for the day (until the server sleeps).
+
+The feed commands (`/dino`, `/smbc`, `/engraving`, `/tomorrow`, `/closet`, `/pdr`, `/poemday`, `/hn`,
+`/lowtech`, `/hashtag`) share `FeedClient`, which reads RSS and Atom and keeps each feed for an hour or a day.
+To add another, extend `FeedCommand`. None of them need keys. `/fable` and `/story` read
+`src/main/resources/text/fables.json` and `stories.json`, so they always work.
+`/pepper` keeps its place in the Proving Grounds database when that's set up (in its own schema);
+without a database it uses a small file, which a free host forgets whenever it sleeps.
+Opening `/command.png?name=pepper` in a browser counts as reading the page too.
 
 ### Friends
 

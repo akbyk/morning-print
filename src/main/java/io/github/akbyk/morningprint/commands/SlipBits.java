@@ -9,6 +9,7 @@ import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.util.List;
 
 /** Pieces shared by the card commands: checkboxes, fill-in lines, section labels, QR codes. */
 final class SlipBits {
@@ -62,6 +63,60 @@ final class SlipBits {
         BufferedImage qr = QrImages.qr(url, 4, 200);
         slip.stamp(qr, (Slip.WIDTH - qr.getWidth()) / 2, slip.y());
         slip.space(qr.getHeight() + 6).centered(fonts.italic(15f), caption).space(4);
+    }
+
+    /** A dithered picture across the whole paper (576 px), with a contrast boost: 1 = none, 1.8 = line art. */
+    static void picture(Slip slip, BufferedImage img, int maxHeight, float contrast) {
+        slip.space(slip.photo(img, 0, slip.y(), Slip.WIDTH, maxHeight, contrast) + 12);
+    }
+
+    /** Turned 90° clockwise. */
+    static BufferedImage sideways(BufferedImage img) {
+        BufferedImage out = new BufferedImage(img.getHeight(), img.getWidth(), BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = Slip.sheet(out);
+        g.translate(img.getHeight(), 0);
+        g.rotate(Math.PI / 2);
+        g.drawImage(img, 0, 0, null);
+        g.dispose();
+        return out;
+    }
+
+    /** Lightens a dark painting, which would print as a black block; brighter pictures come back as they are. */
+    static BufferedImage lighten(BufferedImage img) {
+        int w = img.getWidth(), h = img.getHeight(), all = 0;
+        int[] count = new int[256];
+        for (int y = 0; y < h; y += 4) {
+            for (int x = 0; x < w; x += 4) {
+                int rgb = img.getRGB(x, y);
+                count[(((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000]++;
+                all++;
+            }
+        }
+        int median = 0;
+        for (int seen = count[0]; seen < all / 2; seen += count[median]) median++;
+        if (median > 110) return img;
+        // The curve that brings the middle tone up to a light grey, within reason.
+        double gamma = Math.max(0.4, Math.log(120 / 255.0) / Math.log(Math.max(1, median) / 255.0));
+        int[] curve = new int[256];
+        for (int i = 0; i < 256; i++) curve[i] = (int) Math.round(255 * Math.pow(i / 255.0, gamma));
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int rgb = img.getRGB(x, y);
+                out.setRGB(x, y, curve[(rgb >> 16) & 0xFF] << 16 | curve[(rgb >> 8) & 0xFF] << 8 | curve[rgb & 0xFF]);
+            }
+        }
+        return out;
+    }
+
+    /** The small line at the bottom that says where it came from. */
+    static void credit(Slip slip, Fonts fonts, String text) {
+        slip.text(fonts.regular(13f), text).space(2);
+    }
+
+    /** Paragraphs with a little air between them. */
+    static void paragraphs(Slip slip, Font f, List<String> paragraphs) {
+        for (String p : paragraphs) slip.text(f, p).space(9);
     }
 
     /** 142 → "2 h 22 min". */

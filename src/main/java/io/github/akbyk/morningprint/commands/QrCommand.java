@@ -15,7 +15,7 @@ public class QrCommand implements PrintCommand {
     @Override public String name() { return "qr"; }
     @Override public String usage() { return "<link or text> small|medium|big"; }
     @Override public String description() { return "a QR code"; }
-    @Override public int order() { return 40; }
+    @Override public int order() { return 72; }
 
     @Override
     public BufferedImage render(CommandRequest request) {

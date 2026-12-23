@@ -2,9 +2,16 @@ package io.github.akbyk.morningprint.source;
 
 import io.github.akbyk.morningprint.game.Json;
 
+import org.springframework.web.util.HtmlUtils;
+
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -13,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -27,10 +35,26 @@ final class Web {
     static final String BOT_UA = "morning-print/1.0 (github.com/akbyk/morning-print)";
     static final Pattern URL = Pattern.compile("https?://\\S+");
 
+    // The free host has 512 MB for everything, so one huge picture must not be able to fill it.
+    private static final int MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+    private static final long MAX_IMAGE_PIXELS = 24_000_000;
+    /** Twice the paper's width is plenty: bigger pictures are thinned out while they're read. */
+    private static final int ENOUGH_PIXELS = 1152;
+
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+
+    static {
+        // Plugins (WebP) are looked up through the thread's class loader, which in the packaged app
+        // isn't always the one that can see them.
+        Thread t = Thread.currentThread();
+        ClassLoader before = t.getContextClassLoader();
+        t.setContextClassLoader(Web.class.getClassLoader());
+        ImageIO.scanForPlugins();
+        t.setContextClassLoader(before);
+    }
 
     /** @param url the address after redirects */
     record Page(int status, String body, String url) {}
@@ -66,7 +90,16 @@ final class Web {
     static Json.Node json(String url, Map<String, String> headers) {
         Page p = get(url, BOT_UA, headers);
         if (p.status() != 200) throw new IllegalStateException(url + " answered " + p.status());
-        return Json.parse(p.body());
+        return parse(p.body(), url);
+    }
+
+    /** An unreadable answer is the site's fault, not the sender's, so it isn't an IllegalArgumentException. */
+    static Json.Node parse(String body, String url) {
+        try {
+            return Json.parse(body);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(url + " didn't answer with readable JSON", e);
+        }
     }
 
     /** The picture at url, or null if it can't be loaded (a missing picture never stops a print). */
@@ -75,11 +108,45 @@ final class Web {
         try {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
                     .header("User-Agent", url.contains("wiki") ? BOT_UA : BROWSER_UA).GET().build();
-            HttpResponse<byte[]> r = HTTP.send(req, HttpResponse.BodyHandlers.ofByteArray());
-            return r.statusCode() == 200 ? ImageIO.read(new ByteArrayInputStream(r.body())) : null;
+            HttpResponse<InputStream> r = HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream in = r.body()) {
+                if (r.statusCode() != 200) return null;
+                byte[] bytes = in.readNBytes(MAX_IMAGE_BYTES + 1);
+                return bytes.length > MAX_IMAGE_BYTES ? null : decode(bytes);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** Like ImageIO.read, but skips pixels of very large pictures instead of loading them all. */
+    static BufferedImage decode(byte[] bytes) throws IOException {
+        try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
+            if (!readers.hasNext()) return null;
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(in, true, true);
+                int w = reader.getWidth(0), h = reader.getHeight(0);
+                int step = Math.max(1, Math.min(w, h) / ENOUGH_PIXELS);
+                if ((long) (w / step) * (h / step) > MAX_IMAGE_PIXELS) return null;
+                ImageReadParam param = reader.getDefaultReadParam();
+                param.setSourceSubsampling(step, step, 0, 0);
+                return reader.read(0, param);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    /** HTML to one line of plain text: tags dropped, entities like &amp;eacute; decoded. "" for null. */
+    static String plain(String html) {
+        if (html == null) return "";
+        String t = html.replaceAll("(?i)<br\\s*/?>", " ").replaceAll("</?[a-zA-Z][^>]*>", "");
+        return HtmlUtils.htmlUnescape(t).replace('\u00a0', ' ').replaceAll("\\s+", " ").strip();
     }
 
     /**

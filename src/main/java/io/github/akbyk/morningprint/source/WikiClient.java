@@ -61,7 +61,9 @@ public class WikiClient {
         String thumb = s.get("thumbnail").get("source").text();
         if (thumb != null) {
             Long fullWidth = s.get("originalimage").get("width").asLong();
-            if (fullWidth != null && fullWidth >= 600) image = images.apply(thumb.replaceFirst("/\\d+px-", "/600px-"));
+            // Wikimedia only serves certain widths (600 gets a 400 error), and never more than the original's.
+            int width = fullWidth == null ? 0 : fullWidth >= 960 ? 960 : fullWidth >= 500 ? 500 : 0;
+            if (width > 0) image = images.apply(thumb.replaceFirst("/\\d+px-", "/" + width + "px-"));
             if (image == null) image = images.apply(thumb);
         }
         String extract = BookClient.clean(s.get("extract").text());

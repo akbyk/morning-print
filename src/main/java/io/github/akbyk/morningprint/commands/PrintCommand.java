@@ -20,7 +20,7 @@ public interface PrintCommand {
     /** Owner-only commands (your calendar, your tasks) are refused for friends. */
     default boolean ownerOnly() { return false; }
 
-    /** Position in /help; lower comes first. */
+    /** Position in /help; lower comes first. It also decides the heading, see {@link CommandService#heading}. */
     default int order() { return 100; }
 
     /**

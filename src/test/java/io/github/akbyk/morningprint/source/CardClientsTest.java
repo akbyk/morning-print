@@ -49,6 +49,9 @@ class CardClientsTest {
         assertThat(r.method().getFirst().name()).isNull();
         assertThat(r.method().getFirst().steps()).containsExactly("Toast it.", "Butter it.");
         assertThat(RecipeClient.parse("<html>no recipe</html>", "u", u -> null)).isNull();
+        assertThat(RecipeClient.method(Json.parse("\"\""))).isEmpty();
+        assertThat(RecipeClient.method(Json.parse("{\"@type\":\"HowToStep\",\"text\":\"Toast it.\"}")).getFirst().steps())
+                .containsExactly("Toast it.");
     }
 
     @Test
@@ -87,7 +90,9 @@ class CardClientsTest {
         WikiClient.Article a = WikiClient.parse(s, false, u -> { asked[0] = u; return null; });
         assertThat(a.title()).isEqualTo("Cappadocia");
         assertThat(a.url()).isEqualTo("https://en.wikipedia.org/wiki/Cappadocia");
-        assertThat(asked[0]).endsWith("/320px-C.jpg");  // the 600px one "failed", so it fell back
+        assertThat(asked[0]).endsWith("/320px-C.jpg");  // the 960px one "failed", so it fell back
+        WikiClient.parse(s, false, u -> { asked[0] = u; return new java.awt.image.BufferedImage(1, 1, 1); });
+        assertThat(asked[0]).endsWith("/960px-C.jpg");
 
         assertThatThrownBy(() -> WikiClient.parse(Json.parse("{\"type\":\"disambiguation\",\"title\":\"Mercury\"}"), false, u -> null))
                 .hasMessageContaining("could mean several things");

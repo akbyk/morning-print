@@ -61,15 +61,16 @@ public class RecipeClient {
     static List<Section> method(Json.Node n) {
         List<Section> out = new ArrayList<>();
         List<String> main = new ArrayList<>();
-        if (n.list().isEmpty()) {
-            String text = n.text();
+        List<Json.Node> items = n.value() instanceof java.util.Map<?, ?> ? List.of(n) : n.list();  // a lone step or section
+        if (items.isEmpty()) {
+            String text = n.value() instanceof String s ? BookClient.clean(s.replaceAll("(?i)</?(p|li)[^>]*>", "\n")) : null;
             if (text != null) {
-                for (String line : BookClient.clean(text.replaceAll("(?i)</?(p|li)[^>]*>", "\n")).split("\\n+")) {
+                for (String line : text.split("\\n+")) {
                     if (!line.isBlank()) main.add(line.strip());
                 }
             }
         } else {
-            for (Json.Node item : n.list()) {
+            for (Json.Node item : items) {
                 if (Web.isType(item, "HowToSection")) {
                     List<String> steps = new ArrayList<>();
                     for (Json.Node s : item.get("itemListElement").list()) addStep(steps, s);
