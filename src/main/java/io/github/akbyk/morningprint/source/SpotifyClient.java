@@ -71,7 +71,7 @@ public class SpotifyClient {
                 : "Add Spotify keys on the server to print the track list.");
     }
 
-    private boolean configured() {
+    boolean configured() {
         BriefProperties.Spotify s = props.spotify();
         return s != null && s.clientId() != null && !s.clientId().isBlank()
                 && s.clientSecret() != null && !s.clientSecret().isBlank();
@@ -111,7 +111,7 @@ public class SpotifyClient {
                 BookClient.clean(p.description()), download(image), tracks, total, url, note);
     }
 
-    private synchronized String token() {
+    synchronized String token() {
         if (token != null && Instant.now().isBefore(tokenExpires)) return token;
         BriefProperties.Spotify s = props.spotify();
         String basic = Base64.getEncoder().encodeToString(

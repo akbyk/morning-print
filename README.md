@@ -132,6 +132,10 @@ If the server was asleep, the first print can take about a minute. Previews with
 | `/qr <link or text> small\|medium\|big` | a QR code |
 | `/book <Goodreads link or title>` | cover, title, author, rating and description |
 | `/movie <Letterboxd or IMDb link, or title>` | poster, director, year, runtime, rating, plot, a spot for your own rating and a QR code |
+| `/album <Spotify or Apple Music link, or album and artist>` | big cover and a track list to tick off while you listen |
+| `/game <Steam link or game name>` | header art, genres, Metacritic score, price, and started / finished / verdict lines |
+| `/recipe <recipe link>` | photo, ingredient checklist and numbered steps, for the kitchen |
+| `/wiki <topic, Wikipedia link or random>` | an encyclopedia card; start with `tr` for Turkish Wikipedia |
 | `/playlist <Spotify link>` | cover, songs (if Spotify allows) and a QR code to it |
 | `/onthisday` | three moments from history and one birthday (`/onthisday tr` for Turkish Wikipedia) |
 | `/habit <habit>` | a month of big boxes to paint in; `/habit read, water, stretch` for one row per habit; add `next` for next month |
@@ -156,6 +160,9 @@ without songs.
 
 `/movie` does the same with Letterboxd and IMDb film pages (boxd.it short links work too); if a
 site blocks the server, or you send a title, it uses Wikipedia instead (no key needed).
+`/recipe` reads the recipe data almost every recipe site publishes for Google, so most sites work.
+`/album` uses the Spotify keys if set, and otherwise Spotify's public player page; Apple Music links
+and plain names use Apple's free iTunes search. `/game` and `/wiki` use Steam's and Wikipedia's free APIs.
 
 ### Friends
 

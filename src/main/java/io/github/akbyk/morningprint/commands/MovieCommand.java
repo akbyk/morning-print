@@ -1,12 +1,10 @@
 package io.github.akbyk.morningprint.commands;
 
 import io.github.akbyk.morningprint.render.Fonts;
-import io.github.akbyk.morningprint.render.QrImages;
 import io.github.akbyk.morningprint.render.Slip;
 import io.github.akbyk.morningprint.source.MovieClient;
 import org.springframework.stereotype.Component;
 
-import java.awt.BasicStroke;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
@@ -62,7 +60,7 @@ public class MovieCommand implements PrintCommand {
         if (m.director() != null) y = slip.drawText(fonts.italic(22f), "dir. " + m.director(), textX, y + 4, textW, 2, false);
         List<String> facts = new ArrayList<>();
         if (m.year() != null) facts.add(m.year());
-        if (m.minutes() != null && m.minutes() > 0) facts.add(runtime(m.minutes()));
+        if (m.minutes() != null && m.minutes() > 0) facts.add(SlipBits.runtime(m.minutes()));
         if (!facts.isEmpty()) y = slip.drawText(fonts.regular(18f), String.join("  ·  ", facts), textX, y + 8, textW, 1, false);
         if (!m.genres().isEmpty()) y = slip.drawText(fonts.regular(16f), String.join(", ", m.genres()), textX, y + 4, textW, 2, false);
         if (m.rating() != null) {
@@ -80,33 +78,12 @@ public class MovieCommand implements PrintCommand {
 
         // To fill in with a pen after watching.
         slip.dotted().space(4);
-        writeLine(slip, fonts, "Watched");
-        writeLine(slip, fonts, "With");
-        int rowTop = slip.y();
-        int labelEnd = slip.drawText(fonts.bold(18f), "My rating", Slip.MARGIN, rowTop, 140, 1, false);
-        BookCommand.stars(slip, 0, Slip.MARGIN + 150, rowTop - 2);
-        slip.y(Math.max(labelEnd, rowTop + 22) + 12);
-
-        BufferedImage qr = QrImages.qr(m.url(), 4, 200);
-        slip.stamp(qr, (Slip.WIDTH - qr.getWidth()) / 2, slip.y());
-        String scan = m.url().contains("imdb.com") ? "Scan to open on IMDb" : "Scan to log it on Letterboxd";
-        slip.space(qr.getHeight() + 6).centered(fonts.italic(15f), scan).space(4);
+        SlipBits.writeLine(slip, fonts, "Watched");
+        SlipBits.writeLine(slip, fonts, "With");
+        SlipBits.ratingRow(slip, fonts, "My rating");
+        SlipBits.qr(slip, fonts, m.url(), m.url().contains("imdb.com") ? "Scan to open on IMDb" : "Scan to log it on Letterboxd");
         slip.text(fonts.italic(14f), "via " + m.source()).space(4);
         return slip.finish();
     }
 
-    /** "Label ______________" across the slip. */
-    private static void writeLine(Slip slip, Fonts fonts, String label) {
-        int rowTop = slip.y();
-        int after = slip.drawText(fonts.bold(18f), label, Slip.MARGIN, rowTop, 140, 1, false);
-        var g = slip.g();
-        g.setStroke(new BasicStroke(1.5f));
-        int lineY = after - 4;
-        g.drawLine(Slip.MARGIN + 150, lineY, Slip.MARGIN + Slip.CONTENT, lineY);
-        slip.y(after + 14);
-    }
-
-    static String runtime(int minutes) {
-        return minutes >= 60 ? (minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
-    }
 }

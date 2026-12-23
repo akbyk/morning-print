@@ -1,6 +1,6 @@
 // Morning Print relay for ESP32 (Arduino core 3.x)
 //
-// Sits on your home WiFi next to the printer and does three things:
+// Sits on your home WiFi next to the printer and does four things:
 //   1. Every morning at PRINT_HOUR:PRINT_MINUTE it prints the morning paper.
 //   2. It listens to your Telegram bot and prints what people send it:
 //        text      -> a note
@@ -10,21 +10,35 @@
 //                     The server decides which commands exist, so new ones need no reflashing.
 //   3. BOOT button -> the morning paper, right now.
 //   4. Proving Grounds (optional): prints the game's slips, which arrive through an MQTT broker
-//      (EMQX Cloud Serverless). The game app never talks to this board and this board never polls
-//      the app; the broker holds jobs while either side is asleep. Set MQTT_URI in secrets.h to turn it on.
+//      (EMQX Cloud Serverless). The game app never talks to this board and this board never
+//      polls the app; the broker holds jobs while either side is asleep. Set MQTT_URI in
+//      secrets.h to turn it on.
 //
 // Friends: anyone new who messages the bot is asked to wait, and you (the owner) get a
 // message with /allow <id>. Friends can send notes, photos and every command except /paper
-// and /todo (the server decides), printed with their name, up to FRIEND_PRINTS_PER_HOUR each. Owner commands: /allow <id>, /block <id>, /friends.
-// The friends list is stored on the ESP32, so it survives reboots and reflashing.
+// and /todo (the server decides), printed with their name, up to FRIEND_PRINTS_PER_HOUR each.
+// Owner commands: /allow <id>, /block <id>, /friends. The friends list survives reboots.
+//
+// How it stays healthy (the ESP32 has little memory, and every secure connection needs ~40 KB):
+//   - Every print is downloaded to flash first and printed from there, with no other secure
+//     connection open while it prints. A failed download prints nothing.
+//   - The Telegram connection is kept open between messages instead of being rebuilt every
+//     10 seconds, which over a day chopped the memory into pieces too small to use.
+//   - It restarts itself when Telegram keeps failing, when memory gets too chopped up, and
+//     every night at 04:30. Everything important (friends, Telegram position, printed jobs,
+//     whether today's paper is done) is saved, so a restart loses nothing.
+//   - A morning paper that fails partway is retried once after a clean restart, then it stops
+//     and tells you, so a bad morning can't print metres of paper.
 //
 // Needs the ArduinoJson library (Library Manager -> "ArduinoJson" by Benoit Blanchon, v7).
+// Arduino IDE: Tools > Partition Scheme > "Default 4MB with spiffs" (the default) for the flash.
 // Copy secrets.example.h to secrets.h and fill it in before flashing.
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
+#include <LittleFS.h>
 // Telegram chat ids can be bigger than 32 bits. (No comment on the #define line itself:
 // ArduinoJson pastes this value into a name, and a comment there breaks the build.)
 #define ARDUINOJSON_USE_LONG_LONG 1
@@ -54,6 +68,7 @@
 const int PRINT_HOUR = 7;
 const int PRINT_MINUTE = 0;
 const int GIVE_UP_HOUR = 12;                     // if nothing printed by noon, skip that day
+const int MAX_PAPER_TRIES = 2;                   // paper attempts that started printing, per day
 const char* TZ_INFO = "<+03>-3";                 // Turkey: UTC+3 all year, no DST
 const int BUTTON_PIN = 0;                        // BOOT button on most ESP32 dev boards
 const unsigned long RETRY_EVERY_MS = 3UL * 60 * 1000;
@@ -62,22 +77,29 @@ const int TELEGRAM_WAIT_SECONDS = 10;
 const int FRIEND_PRINTS_PER_HOUR = 5;
 const char* OWNER_NAME = "Alaz";                 // how the bot refers to you when talking to friends
 
-Preferences prefs;
-Preferences jobPrefs;                            // ids of game jobs already printed (MQTT task only)
-SemaphoreHandle_t printerLock;                   // one print at a time: Telegram/paper vs. game slips
+// Health: restart when the largest free block of memory is below this (a secure connection
+// can't be opened anymore), when this many Telegram calls in a row fail, and every night.
+const uint32_t LOW_MEMORY_RESTART = 22000;
+const uint32_t PAPER_MEMORY_WANTED = 60000;      // restart first if the paper would start below this
+const int TELEGRAM_FAILURES_RESTART = 6;
+const int DAILY_RESTART_HOUR = 4;
+const int DAILY_RESTART_MINUTE = 30;
+const unsigned long HEALTH_LOG_EVERY_MS = 10UL * 60 * 1000;
 
-// Holds the printer for as long as it exists (released at the end of the scope).
-// Waits up to 90 s for the printer, never forever: a stuck job must not freeze the bot.
-struct PrinterGuard {
-  bool ok;
-  PrinterGuard() { ok = xSemaphoreTake(printerLock, pdMS_TO_TICKS(90000)) == pdTRUE; }
-  ~PrinterGuard() { if (ok) xSemaphoreGive(printerLock); }
-};
+const char* JOB_FILE = "/job.bin";               // the print job being downloaded or printed
+const char* GAME_DIR = "/game";                  // game slips waiting to print: <id>.job
+
+Preferences prefs;
+Preferences jobPrefs;                            // ids of game jobs already printed
+bool haveFlash = false;
 unsigned long lastAttemptMs = 0;
+unsigned long lastHealthMs = 0;
 long long telegramOffset = 0;
+int telegramFailures = 0;
 volatile bool buttonPressed = false;
 String lastError;
 bool lastErrorIsForSender = false;              // true when the server explained what to fix
+bool lastPrintStarted = false;                   // some of the last job reached the printer
 String serverBase;                               // SERVER_URL without "/api/print-job"
 
 // Friends and blocked people, stored as "\n<id>=<name>" entries.
@@ -94,6 +116,12 @@ struct Rate { String id; unsigned long windowStart; int count; };
 Rate rates[16];
 
 void IRAM_ATTR onButton() { buttonPressed = true; }
+
+// Things defined further down that earlier code calls.
+void telegramClose();
+void telegramSend(const String& chatId, const String& text);
+void startMqtt();
+void stopMqtt();
 
 // ---------------------------------------------------------------- helpers
 
@@ -115,7 +143,7 @@ void connectWifi() {
     Serial.printf(", signal %d dBm\n", WiFi.RSSI());  // below about -75 is weak
   } else {
     // 1 = network not found (out of range, or the router's 2.4 GHz is off), 4/6 = refused or
-    // dropped (wrong password, or the router is busy), 0 = still trying.
+    // dropped (the router is busy, or still remembers this board's last connection), 0 = trying.
     Serial.printf(" failed (status %d), trying again shortly\n", (int) WiFi.status());
   }
 }
@@ -123,6 +151,7 @@ void connectWifi() {
 String urlEncode(const String& s) {
   const char* hex = "0123456789ABCDEF";
   String out;
+  out.reserve(s.length() * 2);
   for (size_t i = 0; i < s.length(); i++) {
     uint8_t c = (uint8_t) s[i];
     if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
@@ -202,25 +231,98 @@ bool takePrintSlot(const String& id) {
   return true;
 }
 
+// ---------------------------------------------------------------- health
+
+void logHealth(const char* when) {
+  Serial.printf("Health (%s): free %u bytes, largest block %u bytes, up %lu min\n", when,
+                ESP.getFreeHeap(), ESP.getMaxAllocHeap(), millis() / 60000);
+}
+
+// Everything important is saved in flash, so a restart loses nothing.
+void restartNow(const char* why) {
+  Serial.printf("Restarting: %s\n", why);
+  logHealth("before restart");
+  telegramClose();
+  stopMqtt();
+  delay(300);
+  ESP.restart();
+}
+
+void healthCheck(struct tm* now) {
+  if (millis() - lastHealthMs > HEALTH_LOG_EVERY_MS) {
+    lastHealthMs = millis();
+    logHealth("idle");
+  }
+  bool settled = millis() > 10UL * 60 * 1000;  // never restart in the first 10 minutes (no loops)
+  if (settled && ESP.getMaxAllocHeap() < LOW_MEMORY_RESTART) {
+    telegramClose();  // measure again without the Telegram connection's share
+    if (ESP.getMaxAllocHeap() < LOW_MEMORY_RESTART) restartNow("memory is too chopped up");
+  }
+  if (settled && telegramFailures >= TELEGRAM_FAILURES_RESTART) restartNow("Telegram keeps failing");
+  if (now != nullptr && now->tm_hour == DAILY_RESTART_HOUR && now->tm_min == DAILY_RESTART_MINUTE
+      && millis() > 2UL * 3600 * 1000) {
+    restartNow("nightly clean start");
+  }
+}
+
 // ---------------------------------------------------------------- printing
 
-// Asks the server for a print job and streams it to the printer.
-// GET when body is empty and post is false, otherwise POST (UTF-8 text). On failure, lastError says why.
-bool printJob(const String& path, const String& body = "", bool post = false) {
-  lastError = "";
-  lastErrorIsForSender = false;
-  connectWifi();
-  if (WiFi.status() != WL_CONNECTED) {
-    lastError = "the relay has no WiFi";
+// Sends a file from flash to the printer. Nothing else needs to be open meanwhile.
+bool printFile(const char* path) {
+  lastPrintStarted = false;
+  File file = LittleFS.open(path, "r");
+  if (!file) {
+    lastError = "the saved print job is missing";
     return false;
   }
+  int total = file.size();
+  WiFiClient printer;
+  if (!printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
+    file.close();
+    lastError = String("can't reach the printer at ") + PRINTER_IP + ", is it on?";
+    return false;
+  }
+  uint8_t buf[1024];
+  int sent = 0;
+  bool stalled = false;
+  while (file.available() && !stalled) {
+    size_t n = file.read(buf, sizeof(buf));
+    if (n == 0) break;
+    size_t written = 0;
+    unsigned long writeStart = millis();
+    while (written < n) {
+      size_t w = printer.write(buf + written, n - written);
+      if (w == 0) {
+        // A printer that's out of paper or open stops taking data but keeps the connection.
+        if (!printer.connected() || millis() - writeStart > 20000) { stalled = true; break; }
+        delay(5);
+      }
+      written += w;
+    }
+    sent += written;
+    if (sent > 0) lastPrintStarted = true;
+  }
+  file.close();
+  printer.flush();
+  delay(200);
+  bool stillConnected = printer.connected();
+  printer.stop();
 
+  bool ok = sent == total;
+  Serial.printf("Printed %d/%d bytes: %s\n", sent, total, ok ? "OK"
+                : stillConnected ? "INCOMPLETE: the printer stopped taking data for 20 s"
+                                 : "INCOMPLETE: the printer closed the connection");
+  if (!ok) lastError = "the printer stopped taking data. Is it out of paper, or is the cover open?";
+  return ok;
+}
+
+// Downloads a print job from the server into JOB_FILE.
+bool downloadJob(const String& path, const String& body, bool post) {
   WiFiClientSecure tls;
   tls.setInsecure();  // skips certificate checks; see README "Security notes"
-
   HTTPClient http;
   http.setConnectTimeout(30000);
-  http.setTimeout(120000);  // a sleeping free host can take a minute to wake up
+  http.setTimeout(60000);  // a sleeping free host can take a minute to wake up (65535 ms is the most it takes)
   if (!http.begin(tls, serverBase + path)) {
     lastError = "SERVER_URL in secrets.h looks wrong";
     return false;
@@ -229,7 +331,7 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
   const char* wanted[] = {"Content-Type"};
   http.collectHeaders(wanted, 1);
 
-  Serial.printf("Requesting %s ... (free memory %u bytes)\n", path.c_str(), ESP.getMaxAllocHeap());
+  Serial.printf("Requesting %s ... (largest free block %u bytes)\n", path.c_str(), ESP.getMaxAllocHeap());
   int code;
   if (post || body.length() > 0) {
     http.addHeader("Content-Type", "text/plain; charset=utf-8");
@@ -252,54 +354,30 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
     return false;
   }
   // A sleeping free host can answer with an HTML "starting up" page. Never print that.
-  String type = http.header("Content-Type");
-  if (!type.startsWith("application/octet-stream")) {
+  if (!http.header("Content-Type").startsWith("application/octet-stream")) {
     lastError = "the server is still waking up, try again in a minute";
     http.end();
     return false;
   }
+
   int total = http.getSize();
-
-  PrinterGuard guard;  // wait if a game slip is printing right now
-  if (!guard.ok) {
-    lastError = "the printer is busy with another slip, try again in a minute";
+  File file = LittleFS.open(JOB_FILE, "w");
+  if (!file) {
+    lastError = "the ESP32 couldn't open its file storage";
     http.end();
     return false;
   }
-  WiFiClient printer;
-  if (!printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
-    lastError = String("can't reach the printer at ") + PRINTER_IP + ", is it on?";
-    http.end();
-    return false;
-  }
-
   WiFiClient* stream = http.getStreamPtr();
   uint8_t buf[1024];
-  int sent = 0;
-  bool printerStuck = false;
+  int saved = 0;
   const char* why = "";
   unsigned long lastData = millis();
-  while (total < 0 || sent < total) {
+  while (total < 0 || saved < total) {
     size_t avail = stream->available();
     if (avail > 0) {
       size_t n = stream->readBytes(buf, avail < sizeof(buf) ? avail : sizeof(buf));
-      size_t written = 0;
-      unsigned long writeStart = millis();
-      while (written < n) {
-        size_t w = printer.write(buf + written, n - written);
-        if (w == 0) {
-          // A printer that's out of paper or open stops taking data but keeps the connection.
-          if (!printer.connected() || millis() - writeStart > 20000) break;
-          delay(5);
-        }
-        written += w;
-      }
-      if (written < n) {
-        printerStuck = true;
-        why = printer.connected() ? "the printer stopped taking data for 20 s" : "the printer closed the connection";
-        break;
-      }
-      sent += n;
+      if (file.write(buf, n) != n) { why = "the ESP32's storage is full"; break; }
+      saved += n;
       lastData = millis();
     } else if (!stream->connected()) {
       why = "the server's connection closed";
@@ -311,27 +389,53 @@ bool printJob(const String& path, const String& body = "", bool post = false) {
       delay(2);
     }
   }
-  printer.flush();
-  delay(200);
-  printer.stop();
+  file.close();
   http.end();
+  if (total < 0 ? saved == 0 : saved != total) {
+    Serial.printf("Downloaded %d/%d bytes: INCOMPLETE: %s\n", saved, total, why);
+    lastError = "the download from the server was cut off, try again";
+    return false;
+  }
+  Serial.printf("Downloaded %d bytes\n", saved);
+  return true;
+}
 
-  bool ok = total < 0 ? sent > 0 : sent == total;
-  Serial.printf("Forwarded %d/%d bytes: %s %s\n", sent, total, ok ? "OK" : "INCOMPLETE:", ok ? "" : why);
-  if (!ok) lastError = printerStuck ? "the printer stopped taking data. Is it out of paper, or is the cover open?"
-                                    : "the transfer was cut off halfway";
+// Asks the server for a print job, saves it, then prints it. While this runs, the Telegram
+// and game connections are closed, so the download and the printer get all the memory.
+// paperDay > 0: the morning paper; restart first if memory is low (once that day).
+bool printJob(const String& path, const String& body = "", bool post = false, int paperDay = 0) {
+  lastError = "";
+  lastErrorIsForSender = false;
+  lastPrintStarted = false;
+  if (!haveFlash) {
+    lastError = "the ESP32 has no file storage (Arduino IDE: Tools > Partition Scheme > Default 4MB with spiffs)";
+    return false;
+  }
+  connectWifi();
+  if (WiFi.status() != WL_CONNECTED) {
+    lastError = "the relay has no WiFi";
+    return false;
+  }
+  telegramClose();
+  stopMqtt();
+  bool ok = false;
+  if (paperDay > 0 && ESP.getMaxAllocHeap() < PAPER_MEMORY_WANTED && prefs.getInt("memBootDay", 0) != paperDay) {
+    prefs.putInt("memBootDay", paperDay);
+    restartNow("memory is low, starting clean before the morning paper");
+  }
+  if (downloadJob(path, body, post)) ok = printFile(JOB_FILE);
+  LittleFS.remove(JOB_FILE);
+  startMqtt();
   return ok;
 }
 
 // ---------------------------------------------------------------- Proving Grounds (MQTT)
 // Each job is a retained message on MQTT_TOPIC/<job id>: "PGJOB <id>\n" followed by
 // ready-to-print ESC/POS bytes. Retained messages stay on the broker until deleted, so jobs
-// sent while this board was off arrive as soon as it subscribes again. Once a job is printed,
-// the board deletes it from the broker (an empty retained message on the same topic).
-// A job the printer couldn't take stays there and is tried again at the next reconnect.
-// Messages can be large, so MQTT hands them over in chunks; each chunk goes straight to the
-// printer. A job can arrive twice, so the last 50 job ids are remembered (in NVS, so it
-// survives reboots) and repeats are skipped.
+// sent while this board was off arrive as soon as it subscribes again.
+// The MQTT task only saves each job to flash (GAME_DIR/<id>.job). The main loop prints the
+// saved jobs, then deletes each from the broker (an empty retained message on its topic).
+// A job can arrive twice, so the last 50 printed ids are remembered and repeats are skipped.
 
 // Root certificates the broker's TLS certificate may chain up to: DigiCert Global Root G2
 // and G3 (EMQX Cloud) and ISRG Root X1 (Let's Encrypt, used by many other brokers).
@@ -411,17 +515,20 @@ esp_mqtt_client_handle_t mqtt = nullptr;
 
 struct IncomingJob {
   bool active = false;      // inside a message
-  bool skip = false;        // not ours, a repeat, or the printer failed
+  bool skip = false;        // not ours, a repeat, or couldn't be saved
   bool headerDone = false;
-  bool holdingPrinter = false;
-  bool done = false;        // printed now or before: delete it from the broker
   String topic;
   String header;
   String id;
-  WiFiClient printer;
-  int sent = 0;
-  volatile unsigned long lastChunkMs = 0;  // for spotting a message that stopped halfway
+  String partPath;
+  File file;
+  int expected = 0;
+  int written = 0;
 } job;
+
+String gameJobPath(const String& id) {
+  return String(GAME_DIR) + "/" + id + ".job";
+}
 
 bool jobSeen(const String& id) {
   String ids = "," + jobPrefs.getString("ids", "") + ",";
@@ -440,42 +547,27 @@ void rememberJob(const String& id) {
   jobPrefs.putString("ids", ids);
 }
 
-bool writeAll(WiFiClient& c, const uint8_t* data, size_t n) {
-  size_t done = 0;
-  unsigned long start = millis();
-  while (done < n) {
-    size_t w = c.write(data + done, n - done);
-    if (w == 0) {
-      if (!c.connected() || millis() - start > 30000) return false;
-      delay(5);
-    }
-    done += w;
+void dropPartialJob() {
+  if (job.file) {
+    job.file.close();
+    LittleFS.remove(job.partPath);
   }
-  return true;
-}
-
-void releasePrinter() {
-  if (job.holdingPrinter) {
-    job.printer.stop();
-    xSemaphoreGive(printerLock);
-    job.holdingPrinter = false;
-  }
+  job.active = false;
 }
 
 void onMqttData(esp_mqtt_event_handle_t e) {
   const uint8_t* data = (const uint8_t*) e->data;
   int len = e->data_len;
-  job.lastChunkMs = millis();
   if (e->current_data_offset == 0) {  // the first chunk of a new message
-    releasePrinter();
+    dropPartialJob();
     job.active = true;
     job.skip = false;
     job.headerDone = false;
-    job.done = false;
     job.topic = String(e->topic, e->topic_len);
     job.header = "";
     job.id = "";
-    job.sent = 0;
+    job.written = 0;
+    job.expected = 0;
   }
   if (!job.active) return;
 
@@ -485,31 +577,22 @@ void onMqttData(esp_mqtt_event_handle_t e) {
     if (i < len && data[i] == '\n') {
       i++;
       job.headerDone = true;
+      job.expected = e->total_data_len - (int) job.header.length() - 1;
       if (!job.header.startsWith("PGJOB ")) {
         job.skip = true;
-        Serial.println("Game: a message that isn't a print job, ignored");
       } else {
         job.id = job.header.substring(6);
         job.id.trim();
         if (jobSeen(job.id)) {
+          // Printed before, but still on the broker: delete it there now.
           job.skip = true;
-          job.done = true;
-          Serial.printf("Game: job %s was already printed, skipping the repeat\n", job.id.c_str());
+          esp_mqtt_client_enqueue(e->client, job.topic.c_str(), "", 0, 1, 1, true);
+        } else if (!haveFlash || LittleFS.exists(gameJobPath(job.id))) {
+          job.skip = true;  // already saved and waiting, or nowhere to save it
         } else {
-          if (xSemaphoreTake(printerLock, pdMS_TO_TICKS(60000)) != pdTRUE) {
-            // Left on the broker, so it comes again at the next reconnect.
-            Serial.printf("Game: the printer stayed busy, job %s waits for the next reconnect\n", job.id.c_str());
-            job.skip = true;
-          } else {
-            job.holdingPrinter = true;
-            if (!job.printer.connect(PRINTER_IP, PRINTER_PORT, 5000)) {
-              Serial.printf("Game: can't reach the printer at %s, job %s waits for the next reconnect\n", PRINTER_IP, job.id.c_str());
-              releasePrinter();
-              job.skip = true;
-            } else {
-              Serial.printf("Game: printing job %s (%d bytes)\n", job.id.c_str(), e->total_data_len);
-            }
-          }
+          job.partPath = String(GAME_DIR) + "/" + job.id + ".part";
+          job.file = LittleFS.open(job.partPath, "w");
+          if (!job.file) job.skip = true;
         }
       }
     } else if (job.header.length() >= 80) {
@@ -519,27 +602,22 @@ void onMqttData(esp_mqtt_event_handle_t e) {
   }
 
   if (job.headerDone && !job.skip && i < len) {
-    if (writeAll(job.printer, data + i, len - i)) {
-      job.sent += len - i;
-    } else {
-      Serial.printf("Game: the printer stopped taking data (out of paper? cover open?), job %s cut off\n", job.id.c_str());
-      releasePrinter();
-      job.skip = true;
+    if (job.file.write(data + i, len - i) != (size_t) (len - i)) {
+      Serial.printf("Game: no room to save job %s\n", job.id.c_str());
+      dropPartialJob();
+      return;
     }
+    job.written += len - i;
   }
 
   if (e->current_data_offset + len >= e->total_data_len) {  // the last chunk
-    if (job.headerDone && !job.skip) {
-      job.printer.flush();
-      delay(200);
-      releasePrinter();
-      rememberJob(job.id);
-      job.done = true;
-      Serial.printf("Game: job %s printed (%d bytes)\n", job.id.c_str(), job.sent);
-    }
-    if (job.done && job.topic.length() > 0) {
-      // Delete the retained job. enqueue, not publish: this runs inside the MQTT task.
-      esp_mqtt_client_enqueue(e->client, job.topic.c_str(), "", 0, 1, 1, true);
+    if (job.headerDone && !job.skip && job.file) {
+      job.file.close();
+      if (job.written == job.expected && LittleFS.rename(job.partPath, gameJobPath(job.id))) {
+        Serial.printf("Game: received job %s (%d bytes)\n", job.id.c_str(), job.written);
+      } else {
+        LittleFS.remove(job.partPath);
+      }
     }
     job.active = false;
   }
@@ -554,8 +632,7 @@ void onMqtt(void* arg, esp_event_base_t base, int32_t eventId, void* eventData) 
       break;
     case MQTT_EVENT_DISCONNECTED:
       Serial.println("Game: MQTT disconnected, retrying");
-      releasePrinter();
-      job.active = false;
+      dropPartialJob();
       break;
     case MQTT_EVENT_DATA:
       onMqttData(e);
@@ -568,45 +645,8 @@ void onMqtt(void* arg, esp_event_base_t base, int32_t eventId, void* eventData) 
   }
 }
 
-// A game slip whose chunks stopped coming (WiFi trouble) would hold the printer forever.
-// Called from loop(): restarts the MQTT client, which frees the printer; the job is still on
-// the broker and prints again from the top.
-// Every secure connection needs about 40 KB of RAM in one piece, and the ESP32 can't hold the
-// broker connection plus a Telegram or server one at the same time. So the broker connection
-// is closed while the bot or the morning paper is working, and opened again after. Game slips
-// wait on the broker meanwhile (they're retained), so nothing is lost.
-struct GamePause {
-  bool paused = false;
-  GamePause() {
-    if (mqtt == nullptr) return;
-    esp_mqtt_client_stop(mqtt);  // the MQTT task is stopped now, so job can be touched here
-    if (job.holdingPrinter) {
-      Serial.printf("Game: job %s interrupted, it prints again later\n", job.id.c_str());
-      releasePrinter();
-    }
-    job.active = false;
-    paused = true;
-  }
-  ~GamePause() {
-    if (paused) esp_mqtt_client_start(mqtt);
-  }
-};
-
-void checkStalledJob() {
-  if (mqtt == nullptr || !job.active || !job.holdingPrinter) return;
-  if (millis() - job.lastChunkMs < 30000) return;
-  Serial.printf("Game: job %s stopped arriving halfway, restarting MQTT to try again\n", job.id.c_str());
-  esp_mqtt_client_stop(mqtt);  // the MQTT task is stopped now, so job can be touched here
-  releasePrinter();
-  job.active = false;
-  esp_mqtt_client_start(mqtt);
-}
-
 void startMqtt() {
-  if (strlen(MQTT_URI) == 0) {
-    Serial.println("Game printing is off (no MQTT_URI in secrets.h)");
-    return;
-  }
+  if (mqtt != nullptr || strlen(MQTT_URI) == 0) return;
   esp_mqtt_client_config_t cfg = {};
   cfg.broker.address.uri = MQTT_URI;
   cfg.broker.verification.certificate = BROKER_ROOTS;
@@ -614,35 +654,129 @@ void startMqtt() {
   cfg.credentials.client_id = MQTT_CLIENT_ID;
   cfg.credentials.authentication.password = MQTT_PASSWORD;
   cfg.session.keepalive = 60;
-  cfg.buffer.size = 4096;
+  cfg.buffer.size = 2048;          // chunks go straight to flash, so a small buffer is enough
+  cfg.buffer.out_size = 512;       // all it ever sends is tiny
+  cfg.task.stack_size = 7168;
   cfg.network.reconnect_timeout_ms = 10000;
   mqtt = esp_mqtt_client_init(&cfg);
   esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, onMqtt, nullptr);
   esp_mqtt_client_start(mqtt);
 }
 
+// Closes the broker connection and frees all its memory (buffers, task, TLS).
+void stopMqtt() {
+  if (mqtt == nullptr) return;
+  esp_mqtt_client_stop(mqtt);  // the MQTT task has stopped now, so job can be touched here
+  dropPartialJob();
+  esp_mqtt_client_destroy(mqtt);
+  mqtt = nullptr;
+}
+
+// Prints one saved game slip per call (the oldest name first), from the main loop.
+unsigned long gameRetryAt = 0;
+String gameFailedId;
+int gameFailures = 0;
+
+void finishGameJob(const String& id, const String& path) {
+  rememberJob(id);
+  LittleFS.remove(path);
+  if (mqtt != nullptr) {
+    String topic = String(MQTT_TOPIC) + "/" + id;
+    esp_mqtt_client_enqueue(mqtt, topic.c_str(), "", 0, 1, 1, true);  // delete it on the broker
+  }
+}
+
+void printGameJobs() {
+  if (!haveFlash || millis() < gameRetryAt) return;
+  File dir = LittleFS.open(GAME_DIR);
+  if (!dir || !dir.isDirectory()) return;
+  String next;
+  for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    String name = f.name();
+    f.close();
+    if (name.endsWith(".job") && (next.length() == 0 || name < next)) next = name;
+  }
+  dir.close();
+  if (next.length() == 0) return;
+
+  String id = next.substring(0, next.length() - 4);
+  String path = String(GAME_DIR) + "/" + next;
+  telegramClose();  // more memory for the printer connection
+  Serial.printf("Game: printing job %s\n", id.c_str());
+  if (printFile(path.c_str())) {
+    finishGameJob(id, path);
+    gameFailures = 0;
+    return;
+  }
+  if (!lastPrintStarted) {
+    gameRetryAt = millis() + 2UL * 60 * 1000;  // printer unreachable: no paper used, keep trying
+    return;
+  }
+  if (gameFailedId != id) { gameFailedId = id; gameFailures = 0; }
+  if (++gameFailures >= 2) {
+    Serial.printf("Game: job %s failed partway twice, skipping it to save paper\n", id.c_str());
+    finishGameJob(id, path);
+    gameFailures = 0;
+  } else {
+    gameRetryAt = millis() + 2UL * 60 * 1000;
+  }
+}
+
 // ---------------------------------------------------------------- Telegram
 
-String telegramUrl(const char* method) {
-  return String("https://api.telegram.org/bot") + TELEGRAM_BOT_TOKEN + "/" + method;
+// One connection to Telegram, kept open between calls. Rebuilding it every 10 seconds
+// (8,000+ times a day) chopped the memory up until secure connections failed.
+WiFiClientSecure tgTls;
+HTTPClient tgHttp;
+bool tgOpen = false;
+
+void telegramClose() {
+  if (tgOpen) tgHttp.end();
+  tgTls.stop();
+  tgOpen = false;
+}
+
+// Calls a Telegram API method. Returns the HTTP code; the answer goes into *out if given.
+int telegramCall(const char* method, const String& query, const String& jsonBody, String* out, int timeoutMs) {
+  connectWifi();
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  String path = String("/bot") + TELEGRAM_BOT_TOKEN + "/" + method + query;
+  tgHttp.setConnectTimeout(15000);
+  tgHttp.setTimeout(timeoutMs);
+  // With reuse on, begin() and end() keep the TLS connection open between calls
+  // (HTTPClient in the ESP32 core 3.x reconnects only when the server closed it).
+  tgHttp.setReuse(true);
+  if (!tgHttp.begin(tgTls, String("https://api.telegram.org") + path)) return -1;
+  tgOpen = true;
+  int code;
+  if (jsonBody.length() > 0) {
+    tgHttp.addHeader("Content-Type", "application/json");
+    code = tgHttp.POST(jsonBody);
+  } else {
+    code = tgHttp.GET();
+  }
+  String answer = code > 0 ? tgHttp.getString() : String();  // read it all, so the connection can be reused
+  tgHttp.end();
+  if (code <= 0) {
+    telegramClose();  // a broken connection: start fresh next time
+    telegramFailures++;
+  } else {
+    telegramFailures = 0;
+  }
+  if (out != nullptr) *out = answer;
+  return code;
 }
 
 void telegramSend(const String& chatId, const String& text) {
-  WiFiClientSecure tls;
-  tls.setInsecure();
-  HTTPClient http;
-  if (!http.begin(tls, telegramUrl("sendMessage"))) return;
-  http.addHeader("Content-Type", "application/json");
   JsonDocument doc;
   doc["chat_id"] = chatId;
   doc["text"] = text;
-  String out;
-  serializeJson(doc, out);
-  int code = http.POST(out);
+  String body;
+  serializeJson(doc, body);
+  int code = telegramCall("sendMessage", "", body, nullptr, 15000);
   if (code != 200) {
-    Serial.printf("Couldn't send a Telegram reply: %d (free memory %u bytes)\n", code, ESP.getMaxAllocHeap());
+    Serial.printf("Couldn't send a Telegram reply: %d (largest free block %u bytes)\n", code, ESP.getMaxAllocHeap());
   }
-  http.end();
 }
 
 const char* OWNER_HELP =
@@ -665,11 +799,12 @@ String friendHelp() {
 String fetchText(const String& path) {
   connectWifi();
   if (WiFi.status() != WL_CONNECTED) return "";
+  telegramClose();  // two secure connections at once is the most this board can hold
   WiFiClientSecure tls;
   tls.setInsecure();
   HTTPClient http;
   http.setConnectTimeout(30000);
-  http.setTimeout(90000);
+  http.setTimeout(60000);
   if (!http.begin(tls, serverBase + path)) return "";
   http.addHeader("X-Brief-Token", BRIEF_TOKEN);
   int code = http.GET();
@@ -757,7 +892,6 @@ void handleStranger(const String& chatId, const String& name, const String& user
 }
 
 void handleMessage(JsonObject m) {
-  GamePause pause;  // frees memory for the Telegram and server connections below
   String chatId = toText(m["chat"]["id"].as<long long>());
   String name = displayName(m["from"]);
   String username = m["from"]["username"] | "";
@@ -848,25 +982,6 @@ void handleMessage(JsonObject m) {
 
 void pollTelegram() {
   if (String(TELEGRAM_BOT_TOKEN).length() < 20) return;  // bot not set up yet
-  connectWifi();
-  if (WiFi.status() != WL_CONNECTED) return;
-
-  WiFiClientSecure tls;
-  tls.setInsecure();
-  HTTPClient http;
-  http.setTimeout((TELEGRAM_WAIT_SECONDS + 10) * 1000);
-  String url = telegramUrl("getUpdates") + "?limit=1&timeout=" + String(TELEGRAM_WAIT_SECONDS) +
-               "&offset=" + toText(telegramOffset) + "&allowed_updates=%5B%22message%22%5D";
-  if (!http.begin(tls, url)) return;
-  int code = http.GET();
-  if (code != 200) {
-    Serial.printf("Telegram answered %d (free memory %u bytes)\n", code, ESP.getMaxAllocHeap());
-    http.end();
-    delay(5000);
-    return;
-  }
-  String payload = http.getString();
-  http.end();
 
   // Only keep the fields we use, to save memory.
   JsonDocument filter;
@@ -879,10 +994,22 @@ void pollTelegram() {
   filter["result"][0]["message"]["photo"][0]["file_id"] = true;
 
   JsonDocument doc;
-  if (deserializeJson(doc, payload, DeserializationOption::Filter(filter))) {
-    Serial.println("Couldn't read Telegram's answer");
-    return;
-  }
+  {
+    String query = "?limit=1&timeout=" + String(TELEGRAM_WAIT_SECONDS) + "&offset=" + toText(telegramOffset) +
+                   "&allowed_updates=%5B%22message%22%5D";
+    String payload;
+    int code = telegramCall("getUpdates", query, "", &payload, (TELEGRAM_WAIT_SECONDS + 10) * 1000);
+    if (code != 200) {
+      Serial.printf("Telegram answered %d (largest free block %u bytes)\n", code, ESP.getMaxAllocHeap());
+      delay(5000);
+      return;
+    }
+    if (deserializeJson(doc, payload, DeserializationOption::Filter(filter))) {
+      Serial.println("Couldn't read Telegram's answer");
+      return;
+    }
+  }  // the raw answer is freed here, before any printing
+
   for (JsonObject update : doc["result"].as<JsonArray>()) {
     // Move past this message before printing it, so a crash or failed print can't
     // make it print over and over. Saved so a reboot doesn't reprint it either.
@@ -893,27 +1020,74 @@ void pollTelegram() {
   }
 }
 
+// ---------------------------------------------------------------- morning paper
+
+void morningPaper(int today) {
+  int tries = prefs.getInt("triesDay", 0) == today ? prefs.getInt("tries", 0) : 0;
+  if (printJob("/api/print-job", "", false, today)) {
+    prefs.putInt("lastDay", today);
+    return;
+  }
+  if (!lastPrintStarted) {
+    // Nothing reached the printer (server asleep, download cut off): no paper wasted.
+    Serial.printf("Morning print failed (%s), retrying in 3 minutes\n", lastError.c_str());
+    return;
+  }
+  tries++;
+  prefs.putInt("triesDay", today);
+  prefs.putInt("tries", tries);
+  if (tries >= MAX_PAPER_TRIES) {
+    prefs.putInt("lastDay", today);  // stop for today, to save paper
+    telegramSend(String(TELEGRAM_CHAT_ID), "📰 The morning paper stopped partway " + String(tries) +
+                 " times, so I gave up for today to save paper (" + lastError +
+                 "). Press BOOT on the ESP32 or send /paper to try again.");
+    return;
+  }
+  restartNow("the morning paper stopped partway; one more try from a clean start");
+}
+
 // ---------------------------------------------------------------- main
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  printerLock = xSemaphoreCreateMutex();
-  jobPrefs.begin("pgjobs", false);
+  Serial.printf("\nMorning Print relay starting (reset reason %d)\n", (int) esp_reset_reason());
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), onButton, FALLING);
   prefs.begin("relay", false);  // last printed day, Telegram position, friends: all survive reboots
+  jobPrefs.begin("pgjobs", false);
   telegramOffset = prefs.getLong64("tgOffset", 0);
   friends = prefs.getString("friends", "");
   blocked = prefs.getString("blocked", "");
+
+  haveFlash = LittleFS.begin(true);  // formats the storage the first time
+  if (haveFlash) {
+    LittleFS.remove(JOB_FILE);
+    if (!LittleFS.exists(GAME_DIR)) LittleFS.mkdir(GAME_DIR);
+    // Remove half-received game jobs; complete ones (.job) are kept and printed.
+    File dir = LittleFS.open(GAME_DIR);
+    String stale[16];
+    int staleCount = 0;
+    for (File f = dir.openNextFile(); f && staleCount < 16; f = dir.openNextFile()) {
+      String name = f.name();
+      f.close();
+      if (name.endsWith(".part")) stale[staleCount++] = String(GAME_DIR) + "/" + name;
+    }
+    dir.close();
+    for (int i = 0; i < staleCount; i++) LittleFS.remove(stale[i]);
+  } else {
+    Serial.println("No file storage: set Tools > Partition Scheme > Default 4MB with spiffs, and flash again");
+  }
 
   serverBase = SERVER_URL;
   serverBase.replace("/api/print-job", "");
   while (serverBase.endsWith("/")) serverBase.remove(serverBase.length() - 1);
 
+  tgTls.setInsecure();
   connectWifi();
   configTzTime(TZ_INFO, "pool.ntp.org", "time.google.com");
   startMqtt();  // reconnects by itself whenever WiFi or the broker drops
+  logHealth("started");
 }
 
 void loop() {
@@ -923,32 +1097,27 @@ void loop() {
     delay(50);
     buttonPressed = false;
     Serial.println("Button: printing the morning paper");
-    GamePause pause;
     if (!printJob("/api/print-job")) Serial.printf("Failed: %s\n", lastError.c_str());
   }
 
   struct tm now;
-  if (getLocalTime(&now, 1000)) {
+  bool haveTime = getLocalTime(&now, 1000);
+  if (haveTime) {
     int today = (now.tm_year + 1900) * 10000 + (now.tm_mon + 1) * 100 + now.tm_mday;
     int minuteOfDay = now.tm_hour * 60 + now.tm_min;
     bool inWindow = minuteOfDay >= PRINT_HOUR * 60 + PRINT_MINUTE && now.tm_hour < GIVE_UP_HOUR;
     bool alreadyPrinted = prefs.getInt("lastDay", 0) == today;
     bool retryDue = lastAttemptMs == 0 || millis() - lastAttemptMs > RETRY_EVERY_MS;
-
     if (inWindow && !alreadyPrinted && retryDue) {
       lastAttemptMs = millis();
-      GamePause pause;
-      if (printJob("/api/print-job")) {
-        prefs.putInt("lastDay", today);
-      } else {
-        Serial.printf("Morning print failed (%s), retrying in 3 minutes\n", lastError.c_str());
-      }
+      morningPaper(today);
     }
   }
 
-  checkStalledJob();
+  printGameJobs();
+  healthCheck(haveTime ? &now : nullptr);
 
   // Waits up to TELEGRAM_WAIT_SECONDS for a message; returns at once when one arrives.
   pollTelegram();
-  delay(200);
+  delay(50);
 }
